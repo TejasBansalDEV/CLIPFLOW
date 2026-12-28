@@ -88,7 +88,7 @@ try {
   await go('settings'); for (const t of ['Videos', 'Storage', 'Backups', 'Export and import', 'About']) { await btn(t).click(); await sleep(200); await shot(`24-settings-${t.split(' ')[0]}`); }
   await btn('Backups').click(); await btn('Back up now').click(); await w.until('backup', async () => (await w.call('backup.get')).files.length > 0); await p.getByText('.zip').first().waitFor(); ok(true, 'a backup made in Settings is listed');
   await go('activity'); await p.getByText('Not enough disk space').first().waitFor(); ok(await p.getByText('Stopped at: Rendering').count() > 0, 'a failure shows its reason, stage and what to do');
-  await p.setViewportSize({ width: 940, height: 620 }); for (const g of pages) { await go(g); await p.locator('main h1').first().waitFor(); await sleep(150); const o = await p.evaluate(() => { const m = document.querySelector('main'); return m.scrollWidth - m.clientWidth; }); if (o > 1) { ok(false, `${g} fits the smallest window`, o); await shot(`small-${g.replace(/\//g, '-')}`); } }
+  await p.setViewportSize({ width: 940, height: 620 }); for (const g of pages) { await go(g); await p.locator('main h1').first().waitFor(); await sleep(150); const o = await p.evaluate(() => { const m = document.querySelector('main'); return m.scrollWidth - m.clientWidth; }); if (o > 1) { ok(false, `${g} fits the smallest window`, o); } await shot(`small-${g.replace(/\/.*/, '-detail')}`); }
   eq(errs, [], 'no script errors anywhere');
 } catch (e) { ok(false, 'stopped: ' + e.stack); if (OUT) await p.screenshot({ path: `${OUT}/stopped.png` }).catch(() => {}); console.log(w.log.slice(-800), errs); }
 await br.close(); w.end(); finish();
