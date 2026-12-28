@@ -64,8 +64,10 @@ fn show(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
+    // On a small screen the window fills it instead of running off the edge.
+    let small = app.primary_monitor().ok().flatten().map(|m| { let z = m.size().to_logical::<f64>(m.scale_factor()); z.width < 1400.0 || z.height < 930.0 }).unwrap_or(false);
     let r = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("Clipflow").inner_size(1320.0, 840.0).min_inner_size(940.0, 620.0).center()
+        .title("Clipflow").inner_size(1320.0, 840.0).min_inner_size(940.0, 620.0).center().maximized(small)
         .background_color(tauri::webview::Color(14, 14, 16, 255))
         // Lets the calendar use normal drag and drop.
         .disable_drag_drop_handler().build();

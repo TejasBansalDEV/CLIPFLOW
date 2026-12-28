@@ -16,6 +16,11 @@ if (!$exe) { throw "Clipflow was not installed" }
 foreach ($f in "ffmpeg.exe", "ffprobe.exe") { if (!(Test-Path "$($exe.DirectoryName)/bin/$f")) { throw "$f is missing from the installation" } }
 Say "Installed to $($exe.DirectoryName)"
 
+Add-Type -AssemblyName System.Drawing
+$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName).ToBitmap(); $icon.Save("$report/icon.png")
+$yellow = 0; foreach ($x in 0..($icon.Width - 1)) { foreach ($y in 0..($icon.Height - 1)) { $c = $icon.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 160 -and $c.B -lt 90) { $yellow++ } } }
+if ($yellow -lt 10) { throw "The program file does not carry the Clipflow icon" }
+
 $p = Start-Process $exe.FullName -PassThru
 Start-Sleep 15
 if ($p.HasExited) { throw "Clipflow closed right after starting" }
