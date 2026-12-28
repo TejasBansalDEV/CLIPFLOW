@@ -5,7 +5,7 @@ $log = @()
 function Say($m) { Write-Host $m; $script:log += $m; $script:log | Set-Content "$report/report.txt" }
 function Tree($id) { $all = Get-CimInstance Win32_Process; $ids = @($id); do { $n = $ids.Count; $ids += ($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId }).ProcessId; $ids = $ids | Where-Object { $_ } | Select-Object -Unique } while ($ids.Count -ne $n); $ids }
 # Private memory is what the app itself needs; shared pages would be counted several times.
-function Mem($id) { $s = 0; foreach ($i in (Tree $id)) { $c = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$i" -ErrorAction SilentlyContinue; if ($c) { $s += [int64]$c.WorkingSetPrivate } }; [math]::Round($s / 1MB) }
+function Mem($id) { $s = 0; $script:parts = @(); foreach ($i in (Tree $id)) { $c = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$i" -ErrorAction SilentlyContinue; if ($c) { $s += [int64]$c.WorkingSetPrivate; $script:parts += "$($c.Name -replace '#.*') $([math]::Round($c.WorkingSetPrivate / 1MB))" } }; [math]::Round($s / 1MB) }
 function Shot($name) { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$report/$name.png") }
 
 $setup = (Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
@@ -23,7 +23,8 @@ $p.Refresh(); if ($p.MainWindowTitle -ne "Clipflow") { throw "The window did not
 $data = "$env:APPDATA/app.clipflow.desktop"
 if (!(Test-Path "$data/clipflow.db")) { throw "No data was created" }
 Shot "first-start"
-Say "Memory with the window open: $(Mem $p.Id) MB"
+Say "Memory with the window open: $(Mem $p.Id) MB ($($parts -join ', '))"
+if (!($parts -match "webview")) { throw "The window's own processes were not counted" }
 
 # A second start must bring up the same app, not a second engine.
 Start-Process $exe.FullName; Start-Sleep 3
