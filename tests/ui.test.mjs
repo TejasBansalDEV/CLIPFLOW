@@ -1,7 +1,8 @@
 // The real interface, clicked through in a browser against the real engine.
 import { createRequire } from 'node:module';
-import { mkdirSync } from 'node:fs';
-import { world, ok, eq, finish, fixture, S, sleep } from './kit.mjs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { world, ok, eq, finish, fixture, root, S, sleep } from './kit.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const OUT = process.env.OUT; if (OUT) mkdirSync(OUT, { recursive: true });
 const w = await world(4805); const D = 864e5;
@@ -73,11 +74,14 @@ try {
   const run = mk(b2.id, 'Rendering right now', 1, 14, { f: 'speech.mp4' }); await run;
 
   console.log('Every screen, in both themes');
+  const found = new Map(), axeSrc = readFileSync(join(root, 'node_modules/axe-core/axe.min.js'), 'utf8');
+  const axe = async (where) => { await p.evaluate((c) => { if (!window.axe) (0, eval)(c); }, axeSrc); const v = await p.evaluate(async () => { await Promise.all(document.getAnimations().map((a) => a.effect?.getComputedTiming().iterations === Infinity ? 0 : a.finished.catch(() => 0))); return (await window.axe.run(document, { resultTypes: ['violations'] })).violations.filter((x) => ['serious', 'critical'].includes(x.impact)).map((x) => [x.id, x.nodes.slice(0, 3).map((n) => n.html.slice(0, 110) + ' ' + (n.any[0]?.message || '').slice(0, 130))]); }); for (const [id, n] of v) if (!found.has(id + n[0].slice(0, 22))) found.set(id + n[0].slice(0, 22), `${where} ×${n.length} ${n.join(' | ')}`); };
   const pages = ['overview', 'brands', `brands/${b.id}`, 'sources', 'discovery', 'studio', `studio/${ids[4]}`, 'approval', 'library', `library/${ids[0]}`, 'calendar', 'published', 'analytics', 'sponsorships', 'activity', 'providers', 'integrations', 'settings'];
   for (const th of ['dark', 'light']) { await w.call('settings.set', { theme: th }); await sleep(300);
     for (const g of pages) { await go(g); await p.locator('main h1').first().waitFor(); await p.waitForFunction(() => !document.querySelector('main .skels')); await shot(`${th}-${g.replace(/\/.*/, '-detail')}`);
-      const o = await p.evaluate(() => { const m = document.querySelector('main'); const bad = [...document.querySelectorAll('main button:not([aria-label])')].filter((x) => !x.textContent.trim() && !x.title).length; return [m.scrollWidth > m.clientWidth + 1, bad]; }); if (o[0] || o[1]) ok(false, `${g} (${th}) has no sideways scrolling or unnamed buttons`, o); } }
+      const o = await p.evaluate(() => { const m = document.querySelector('main'); const bad = [...document.querySelectorAll('main button:not([aria-label])')].filter((x) => !x.textContent.trim() && !x.title).length; return [m.scrollWidth > m.clientWidth + 1, bad]; }); if (o[0] || o[1]) ok(false, `${g} (${th}) has no sideways scrolling or unnamed buttons`, o); await axe(`${g} (${th})`); } }
   ok(true, `${pages.length} screens opened in both themes`);
+  eq([...found].map(([k, v]) => `\n${k}: ${v}`), [], 'accessibility check finds nothing serious');
   await w.call('settings.set', { theme: 'dark' });
   await go('brands'); await go(`brands/${b.id}`); await btn('Editing style').click(); await shot('20-brand-style'); await btn('Publishing').click(); await shot('21-brand-publishing');
   await go('sponsorships'); await btn('Money').click(); await shot('22-money'); await go('calendar'); await btn('Week').click(); await shot('23-week'); await btn('Day').click();

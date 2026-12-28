@@ -77,12 +77,20 @@ async fn install(cx: &JobCtx, id: &str) -> Result<()> {
     let eng = &cx.eng;
     let t = tool(id)?;
     cx.stage("tool", &format!("Downloading: {}", t.name))?;
-    let r = eng.http.get(format!("{}/repos/{}/releases/latest", eng.cfg.endpoints.github_api, t.repo)).header("Accept", "application/vnd.github+json").send().await?;
-    if r.status() == 403 || r.status() == 429 { return Err(Error::retry("rate_limited", "GitHub is limiting downloads right now.").after(1800)); }
-    if !r.status().is_success() { return Err(Error::retry("download", "The download page is not available right now.").after(600)); }
-    let rel: Value = r.json().await?;
-    let a = rel["assets"].as_array().into_iter().flatten().find(|a| t.asset.contains(&a.s("name").as_str()))
-        .ok_or_else(|| Error::permanent("no_asset", format!("{} has no version for this PC at the moment.", t.name)))?;
+    let get = |path: &'static str| async move {
+        let r = eng.http.get(format!("{}/repos/{}/{path}", eng.cfg.endpoints.github_api, t.repo)).header("Accept", "application/vnd.github+json").send().await?;
+        if r.status() == 403 || r.status() == 429 { return Err(Error::retry("rate_limited", "GitHub is limiting downloads right now.").after(1800)); }
+        if !r.status().is_success() { return Err(Error::retry("download", "The download page is not available right now.").after(600)); }
+        Ok(r.json::<Value>().await?)
+    };
+    let pick = |rel: &Value| rel["assets"].as_array().into_iter().flatten().find(|a| t.asset.contains(&a.s("name").as_str())).cloned();
+    let mut rel = get("releases/latest").await?;
+    let mut a = pick(&rel);
+    if a.is_none() {
+        // Some publishers put the programs in separate build releases, newest first.
+        if let Some(r) = get("releases?per_page=30").await?.as_array().into_iter().flatten().find(|r| pick(r).is_some()) { a = pick(r); rel = r.clone(); }
+    }
+    let a = a.ok_or_else(|| Error::permanent("no_asset", format!("{} has no version for this PC at the moment.", t.name)))?;
     let want = a.s("digest").strip_prefix("sha256:").map(String::from)
         .ok_or_else(|| Error::permanent("no_checksum", format!("{} could not be verified, so it wasn't installed.", t.name)))?;
     let fresh = eng.tools_dir().join(format!("{id}.new"));

@@ -9,7 +9,7 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const fixture = (n) => join(root, 'tests/fixtures', n);
 export { S };
 let failed = 0, passed = 0;
-export function ok(c, m, extra) { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ ${m}`, extra === undefined ? '' : JSON.stringify(extra)?.slice(0, 900)); } return !!c; }
+export function ok(c, m, extra) { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ ${m}`, extra === undefined ? '' : JSON.stringify(extra)?.slice(0, 6000)); } return !!c; }
 export const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), m, { got: a, want: b });
 export function finish() { console.log(`\n${passed} passed, ${failed} failed`); process.exitCode = failed ? 1 : 0; setTimeout(() => process.exit(process.exitCode), 200); }
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

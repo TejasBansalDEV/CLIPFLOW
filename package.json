@@ -8,5 +8,8 @@
     "test:engine": "node --no-warnings tests/run.mjs",
     "tauri": "tauri"
   },
-  "devDependencies": { "@tauri-apps/cli": "^2" }
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "axe-core": "^4.14.1"
+  }
 }

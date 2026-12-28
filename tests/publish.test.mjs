@@ -1,5 +1,5 @@
 // Approval gate, schedules, platforms, lost answers, and the owner's modes.
-import { world, ok, eq, finish, S, sleep } from './kit.mjs';
+import { world, ok, eq, finish, fixture, S, sleep } from './kit.mjs';
 const w = await world(4802);
 const H = 3600e3, D = 24 * H;
 const post = (id) => w.call('posts.list').then((l) => l.find((p) => p.id === id));
@@ -9,7 +9,7 @@ try {
   const b = await w.call('brands.save', { name: 'Rise', timezone: 'Asia/Kolkata', slots: [{ days: [0, 1, 2, 3, 4, 5, 6], time: '18:00' }] });
   await w.ai();
   const v = []; // rendered in one go, used one by one
-  for (let i = 0; i < 9; i++) v.push((await w.call('projects.manual', { brand_id: b.id, path: new URL('./fixtures/music.mp4', import.meta.url).pathname, start: 1, end: 4.2, title: `Clip ${i}`, topic: 'A quiet golden hour', description: 'Words.', hashtags: ['one'] })).id);
+  for (let i = 0; i < 9; i++) v.push((await w.call('projects.manual', { brand_id: b.id, path: fixture('music.mp4'), start: 1, end: 4.2, title: `Clip ${i}`, topic: 'A quiet golden hour', description: 'Words.', hashtags: ['one'] })).id);
   await w.until('all rendered', async () => (await w.call('projects.list', { status: 'review' })).total === 9, 120);
   await w.call('projects.approve', { id: v[0] });
   ok(/no connected account/.test((await w.err('projects.schedule', { id: v[0], at: 'next' })).message), 'scheduling without an account explains what to do');

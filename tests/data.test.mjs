@@ -56,7 +56,9 @@ try {
   const before = await w.call('projects.get', { id: v.id });
   const zip = join(dir, 'moved.zip'); writeFileSync(zip, readFileSync(bk.files[0].path));
   const r = await w2.call('backup.restore', { path: zip });
-  ok(r.reconnect.includes('Rise Stories') && r.reconnect.includes('Test AI'), 'on another PC it names what to reconnect', r);
+  // Windows ties keys to the account, and this test restores within the same one.
+  if (process.platform === 'win32') eq(r.reconnect, [], 'the same Windows account keeps its sign-ins');
+  else ok(r.reconnect.includes('Rise Stories') && r.reconnect.includes('Test AI'), 'on another PC it names what to reconnect', r);
   ok(existsSync(r.saved_first), 'the earlier state was saved first');
   const after = await w2.call('projects.get', { id: v.id });
   eq([after.title, after.history.length, after.approvals.length, after.plan], [before.title, before.history.length, before.approvals.length, before.plan], 'videos with full history are back');
