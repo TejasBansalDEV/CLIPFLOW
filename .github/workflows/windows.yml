@@ -1,0 +1,11 @@
+name: Windows build
+on:
+  push:
+    branches: ["claude/**"]
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo --version

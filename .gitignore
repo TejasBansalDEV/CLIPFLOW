@@ -1,0 +1,11 @@
+/target
+node_modules
+/ui/dist
+/ui/.vite
+/test-results
+/playwright-report
+/src-tauri/gen/schemas
+/src-tauri/bin
+*.log
+.DS_Store
+/.dev-data
