@@ -1,0 +1,38 @@
+[package]
+name = "clipflow-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util", "net"] }
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "stream", "multipart", "gzip", "charset", "http2"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+feed-rs = "2"
+scraper = "0.20"
+url = "2"
+regex = "1"
+csv = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+iana-time-zone = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading"] }
+
+[target.'cfg(not(windows))'.dependencies]
+aes-gcm = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+axum = "0.7"

@@ -1,5 +1,5 @@
 # Clipflow
 
-A Windows desktop app that finds, edits, schedules and publishes short videos for several social brands.
+A Windows app that finds content for your social brands, turns it into finished short videos, and leaves you to review and approve.
 
-Work in progress on this branch.
+See `docs/` for setup guides. Development notes are at the end of this file.

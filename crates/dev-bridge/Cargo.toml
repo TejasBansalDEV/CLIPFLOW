@@ -1,0 +1,14 @@
+[package]
+name = "clipflow-dev-bridge"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Serves the engine over HTTP for automated tests. Never part of the shipped app."
+
+[dependencies]
+clipflow-engine = { path = "../engine" }
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+serde_json = "1"
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
