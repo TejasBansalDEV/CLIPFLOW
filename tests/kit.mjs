@@ -38,7 +38,7 @@ export async function world(port, env = {}) {
   w.apps = async () => { await w.call('accounts.app', { platform: 'google', client_id: '1.apps.googleusercontent.com', client_secret: 'g-secret-value' }); await w.call('accounts.app', { platform: 'meta', client_id: '123456789012', client_secret: 'm-secret-value' }); };
   /** A short finished video made without AI. */
   w.video = async (brand, title = 'Short clip', extra = {}) => { const { id } = await w.call('projects.manual', { brand_id: brand, path: fixture('music.mp4'), start: 1, end: 4.2, title, topic: 'A quiet golden hour', description: 'Words about it.', hashtags: ['one', 'two'], ...extra }); return w.until('video ready', async () => { const p = await w.call('projects.get', { id }); return p.status !== 'processing' && p; }); };
-  w.end = () => { w.proc.kill('SIGKILL'); rmSync(data, { recursive: true, force: true }); };
+  w.end = () => { w.proc.kill('SIGKILL'); try { rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows may still hold a file */ } };
   await w.boot();
   return w;
 }

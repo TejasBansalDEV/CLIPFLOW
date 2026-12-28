@@ -3,11 +3,53 @@ on:
   push:
     branches: ["claude/**", "main"]
   workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
+  # The engine on real Windows: key encryption, file handling, rendering, real tool downloads.
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: Swatinem/rust-cache@v2
+      - name: FFmpeg
+        shell: pwsh
+        run: |
+          $u = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Invoke-WebRequest $u -OutFile ff.zip
+          $want = (Invoke-WebRequest "$u.sha256").Content
+          if ($want -is [byte[]]) { $want = [Text.Encoding]::ASCII.GetString($want) }
+          if ((Get-FileHash ff.zip -Algorithm SHA256).Hash -ne $want.Trim()) { throw "FFmpeg checksum mismatch" }
+          Expand-Archive ff.zip ff
+          Get-ChildItem ff -Recurse -Include ffmpeg.exe,ffprobe.exe | Copy-Item -Destination src-tauri/bin
+          Get-ChildItem ff -Recurse -Include LICENSE | Select-Object -First 1 | Copy-Item -Destination src-tauri/bin/FFMPEG-LICENSE.txt
+          src-tauri/bin/ffmpeg.exe -hide_banner -version | Select-Object -First 1
+      - name: Unit tests
+        run: cargo test -p clipflow-engine
+      - name: Build test bridge
+        run: cargo build -p clipflow-dev-bridge
+      - name: End-to-end tests
+        shell: pwsh
+        run: |
+          $env:CLIPFLOW_FFMPEG = "$PWD/src-tauri/bin/ffmpeg.exe"; $env:CLIPFLOW_FFPROBE = "$PWD/src-tauri/bin/ffprobe.exe"
+          $env:PATH = "$PWD/src-tauri/bin;$env:PATH"
+          node --no-warnings tests/run.mjs pipeline publish data
+      - name: Real downloads, local speech, render memory
+        if: always()
+        shell: pwsh
+        run: |
+          $env:CLIPFLOW_FFMPEG = "$PWD/src-tauri/bin/ffmpeg.exe"; $env:CLIPFLOW_FFPROBE = "$PWD/src-tauri/bin/ffprobe.exe"
+          node --no-warnings tests/windows-engine.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: engine-report, path: windows-report/**, if-no-files-found: warn }
+  installer:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -31,11 +73,9 @@ jobs:
         run: |
           npm ci
           npm ci --prefix ui
-      - name: Engine tests
-        run: cargo test -p clipflow-engine
       - name: Build installer
         run: npx tauri build
-      - name: Install, launch, render, upgrade, measure memory
+      - name: Install, launch, upgrade, measure memory
         shell: pwsh
         run: ./tests/windows.ps1
       - uses: actions/upload-artifact@v4

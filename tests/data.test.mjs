@@ -1,4 +1,5 @@
 // Business records, backups, restore, export/import, jobs and tidying.
+import { spawnSync } from 'node:child_process';
 import { world, ok, eq, finish, fixture, S, sleep } from './kit.mjs';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -83,6 +84,12 @@ try {
   await w.kill(); await w.boot({ CLIPFLOW_FREE_MB: '16000' });
   ok((await w.call('jobs.get')).paused, 'a pause survives a restart');
   await w.call('jobs.pause', { paused: false });
+  // The same clip with plenty of memory must look the same as with little.
+  const rich = await w.video(b.id, 'Low memory');
+  const at = (x) => w.sql('SELECT video_path FROM versions WHERE project_id=? ORDER BY number LIMIT 1', x.id)[0].video_path;
+  const cmp = spawnSync(process.env.CLIPFLOW_FFMPEG || 'ffmpeg', ['-hide_banner', '-i', at(low), '-i', at(rich), '-lavfi', 'ssim', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+  const ssim = +(cmp.match(/All:([\d.]+)/)?.[1] || 0), size = statSync(at(low)).size / statSync(at(rich)).size;
+  ok(ssim > 0.985, `little memory looks the same as plenty (similarity ${ssim}, file size ×${size.toFixed(2)})`);
 
   console.log('Tidying');
   w.sql("UPDATE versions SET created_at=0"); 
