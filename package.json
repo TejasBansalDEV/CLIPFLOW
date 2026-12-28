@@ -1,0 +1,12 @@
+{
+  "name": "clipflow",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ui": "npm run build --prefix ui",
+    "test:engine": "node --no-warnings tests/run.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2" }
+}

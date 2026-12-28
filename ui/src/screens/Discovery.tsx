@@ -1,0 +1,22 @@
+import { useState } from 'react';
+import { Clapperboard, ExternalLink, FileVideo, Search, Sparkles, Undo2, X } from 'lucide-react';
+import { Any, RIGHTS, STATUS, ago, call, cx, go, openUrl, pick, toast, useBrand, useQ } from '../lib';
+import { BrandTag, Btn, Empty, Head, Input, Panel, Select, Seg, Skel, Status } from '../kit';
+
+export default function Discovery() {
+  const brand = useBrand(); const [f, set] = useState<Any>({ status: 'new,scored,failed', sort: 'best', q: '', n: 40 }); const up = (p: Any) => set({ ...f, n: 40, ...p });
+  const { data } = useQ('items.list', { brand, status: f.status, sort: f.sort === 'best' ? '' : f.sort, q: f.q, limit: f.n }, 'items brands tools settings'); const { data: ai } = useQ('ai.get', {}, 'providers');
+  const unrated = data?.rows.filter((i: Any) => i.status === 'new').length;
+  return <div className="page"><Head title="Content Discovery" sub="New finds from your sources, rated by how well they fit each brand."><Btn icon={Sparkles} disabled={!unrated || !ai?.providers.length} onClick={async () => { for (const b of new Set<string>(data!.rows.filter((i: Any) => i.status === 'new').map((i: Any) => i.brand_id))) await call('items.score', { brand: b }); toast({ title: 'Rating new finds' }); }}>Rate new finds</Btn></Head>
+    <div className="filters"><Seg label="Show" value={f.status} onChange={(v: string) => up({ status: v })} options={[['new,scored,failed', 'Open'], ['queued,used', 'Used'], ['dismissed', 'Dismissed']]} /><span className="search"><Search /><Input aria-label="Search finds" placeholder="Search finds" value={f.q} onChange={(v: string) => up({ q: v })} /></span><Select aria-label="Sort" value={f.sort} onChange={(v: string) => up({ sort: v })} options={[['best', 'Best first'], ['new', 'Newest first'], ['published', 'Latest published']]} /></div>
+    {!data ? <Skel /> : !data.rows.length ? <Panel><Empty title={f.q ? 'Nothing matches' : 'No finds here yet'} action={!f.q && <Btn onClick={() => go('sources')}>Go to Source Monitor</Btn>}>{f.q ? 'Try another word.' : 'Finds appear after the next source check.'}</Empty></Panel>
+      : <Panel flush><div className="list">{data.rows.map((i: Any) => <article key={i.id} className="find">
+        <span className={cx('score', i.score == null ? 'none' : i.score >= i.min_score ? 'hi' : i.score >= 45 ? 'mid' : 'lo')} title={i.score == null ? 'Not rated yet' : `Rated ${i.score} of 100`}>{i.score ?? '?'}</span>
+        <div className="grow stack tight"><div><h3>{i.title}</h3><p className="muted smallt">{[i.author, i.source_name !== i.author && i.source_name, i.published_at && ago(i.published_at)].filter(Boolean).join(', ')}</p></div>
+          {i.angle && <p>{i.angle}</p>}{i.reason && <p className="muted smallt">{i.reason}</p>}
+          {i.blocked && !['queued', 'used'].includes(i.status) && <p className="smallt" style={{ color: 'var(--warn)' }}>{i.blocked}</p>}
+          <div className="row">{!brand && <BrandTag name={i.brand_name} color={i.brand_color} />}{i.category && <span className="status mute">{i.category}</span>}{!['scored', 'new'].includes(i.status) && <Status s={i.status} text={STATUS[i.status]?.[0]} />}<span className="dim smallt">Rights: {RIGHTS.find((r) => r[0] === i.rights)?.[1].toLowerCase()}</span></div></div>
+        <div className="findact">{i.status === 'dismissed' ? <Btn small icon={Undo2} onClick={() => call('items.dismiss', { id: i.id, back: true })}>Bring back</Btn> : !['queued', 'used'].includes(i.status) && (i.blocked && !/still being/.test(i.blocked) ? <Btn small icon={FileVideo} onClick={async () => { const p = await pick('video'); if (p) { await call('items.attach', { id: i.id, path: p }); toast({ level: 'success', title: 'Video attached' }); } }}>Attach video</Btn> : <Btn small kind="primary" icon={Clapperboard} onClick={async () => { await call('items.make', { id: i.id }); toast({ title: 'Finding the best moments', body: 'Follow it in AI Studio.', link: 'studio' }); }}>Make video</Btn>)}
+          {i.url.startsWith('http') && <Btn small kind="ghost" icon={ExternalLink} title="Open the original" onClick={() => openUrl(i.url)} />}{['new', 'scored', 'failed'].includes(i.status) && <Btn small kind="ghost" icon={X} title="Dismiss" onClick={() => call('items.dismiss', { id: i.id })} />}</div></article>)}</div>
+        {data.total > data.rows.length && <div style={{ padding: 16, textAlign: 'center' }}><Btn onClick={() => set({ ...f, n: f.n + 40 })}>Show more ({data.total - data.rows.length} left)</Btn></div>}</Panel>}</div>;
+}

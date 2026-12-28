@@ -11,3 +11,7 @@ node_modules
 /.dev-data
 tests/fixtures/
 .dev-data/
+node_modules/
+ui/dist/
+src-tauri/gen/
+src-tauri/bin/*.exe

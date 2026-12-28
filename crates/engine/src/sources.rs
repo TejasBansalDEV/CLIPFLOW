@@ -365,6 +365,27 @@ pub fn store(eng: &Engine, s: &Value, found: &[Found]) -> Result<(usize, usize)>
     Ok((added, dup))
 }
 
+/// Adds one video, by link or file, straight to the finds.
+pub async fn add_item(eng: &Engine, p: &Value) -> Result<String> {
+    let brand = p.need("brand_id", "A brand")?;
+    crate::brands::get(eng, &brand)?;
+    let d = detect(eng, &p.s("url")).await?;
+    let (url, kind) = (d.s("url"), d.s("kind"));
+    let f = match kind.as_str() {
+        "youtube_video" => youtube_oembed(eng, &d.s("external_id")).await?,
+        "video_url" => direct_video(eng, &url).await?,
+        "file" => scan_path(&url)?.remove(0),
+        _ => return Err(Error::invalid("That is a source with many videos, not a single one.").hint("Add it in Source Monitor and Clipflow will watch it for you.")),
+    };
+    let rights = p.os("rights").or(d.os("rights")).unwrap_or("unknown".into());
+    if !RIGHTS.contains(&rights.as_str()) { return Err(Error::invalid("Choose a rights status.")); }
+    store(eng, &json!({"brand_id": brand, "rights": rights, "last_checked_at": 1}), std::slice::from_ref(&f))?;
+    let it = eng.db.one("SELECT id FROM items WHERE brand_id=?1 AND (dedupe_key=?2 OR fingerprint=?3) LIMIT 1", &[&brand, &dedupe_key(&f.url), &fingerprint(&f.title, &f.url)])?.ok_or_else(|| Error::not_found("item"))?;
+    if p.b("make") { crate::pipeline::start_item(eng, &it.s("id"), 10)?; } else { crate::pipeline::queue_scoring(eng, &brand)?; }
+    eng.changed(&["items"]);
+    Ok(it.s("id"))
+}
+
 pub async fn check_job(cx: JobCtx) -> Result<()> {
     let eng = &cx.eng;
     let sid = cx.job.s("source_id");

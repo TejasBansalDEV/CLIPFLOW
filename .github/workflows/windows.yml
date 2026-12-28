@@ -1,11 +1,48 @@
 name: Windows build
 on:
   push:
-    branches: ["claude/**"]
+    branches: ["claude/**", "main"]
   workflow_dispatch:
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  probe:
+  build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: cargo --version
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: Swatinem/rust-cache@v2
+      - name: FFmpeg
+        shell: pwsh
+        run: |
+          $u = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Invoke-WebRequest $u -OutFile ff.zip
+          $want = (Invoke-WebRequest "$u.sha256").Content
+          if ($want -is [byte[]]) { $want = [Text.Encoding]::ASCII.GetString($want) }
+          if ((Get-FileHash ff.zip -Algorithm SHA256).Hash -ne $want.Trim()) { throw "FFmpeg checksum mismatch" }
+          Expand-Archive ff.zip ff
+          Get-ChildItem ff -Recurse -Include ffmpeg.exe,ffprobe.exe | Copy-Item -Destination src-tauri/bin
+          Get-ChildItem ff -Recurse -Include LICENSE | Select-Object -First 1 | Copy-Item -Destination src-tauri/bin/FFMPEG-LICENSE.txt
+          src-tauri/bin/ffmpeg.exe -hide_banner -version | Select-Object -First 1
+      - name: Install packages
+        run: |
+          npm ci
+          npm ci --prefix ui
+      - name: Engine tests
+        run: cargo test -p clipflow-engine
+      - name: Build installer
+        run: npx tauri build
+      - name: Install, launch, render, upgrade, measure memory
+        shell: pwsh
+        run: ./tests/windows.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clipflow-installer
+          path: |
+            target/release/bundle/nsis/*.exe
+            windows-report/**
+          if-no-files-found: warn

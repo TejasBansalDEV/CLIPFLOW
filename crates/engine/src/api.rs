@@ -33,6 +33,7 @@ pub async fn call(eng: &Arc<Engine>, method: &str, p: Value) -> Result<Value> {
             for r in rows.iter_mut() { let b = pipeline::blocked_reason(eng, r); r["blocked"] = json!(b); }
             Ok(json!({"rows": rows, "total": eng.db.int(&format!("SELECT count(*) FROM items i {w}"), &a)?}))
         }
+        "items.add" => Ok(json!({"id": sources::add_item(eng, &p).await?})),
         "items.make" => { pipeline::start_item(eng, &id()?, 10)?; ok() }
         "items.dismiss" => { pipeline::dismiss_item(eng, &id()?, p.b("back"))?; ok() }
         "items.attach" => { pipeline::attach(eng, &id()?, &p.s("path")).await?; ok() }
