@@ -12,6 +12,8 @@ let failed = 0, passed = 0;
 export function ok(c, m, extra) { if (c) { passed++; console.log(`  ✓ ${m}`); } else { failed++; console.log(`  ✗ ${m}`, extra === undefined ? '' : JSON.stringify(extra)?.slice(0, 6000)); } return !!c; }
 export const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), m, { got: a, want: b });
 export function finish() { console.log(`\n${passed} passed, ${failed} failed`); process.exitCode = failed ? 1 : 0; setTimeout(() => process.exit(process.exitCode), 200); }
+/** Build servers can be several times slower than usual, so waits there last longer. */
+const SLOW = process.env.CI ? 3 : 1;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** One engine with its own data folder and mock services. */
@@ -30,7 +32,7 @@ export async function world(port, env = {}) {
   w.raw = async (m, p = {}) => { const r = await fetch(`http://127.0.0.1:${port}/api/${m}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(p) }); return [r.status, await r.json()]; };
   w.call = async (m, p) => { const [s, v] = await w.raw(m, p); if (s !== 200) throw Object.assign(new Error(`${m}: ${v.message}`), v); return v; };
   w.err = async (m, p) => { const [s, v] = await w.raw(m, p); return s === 200 ? null : v; };
-  w.until = async (what, f, secs = 60) => { const t = Date.now(); let v; while (Date.now() - t < secs * 1000) { v = await f(); if (v) return v; await sleep(150); } ok(false, `timed out: ${what}`, (await w.call('jobs.get'))); throw new Error('timeout: ' + what); };
+  w.until = async (what, f, secs = 60) => { const t = Date.now(); let v; while (Date.now() - t < secs * SLOW * 1000) { v = await f(); if (v) return v; await sleep(150); } ok(false, `timed out: ${what}`, (await w.call('jobs.get'))); throw new Error('timeout: ' + what); };
   w.sql = (q, ...a) => { const d = new DatabaseSync(join(data, 'clipflow.db')); d.exec('PRAGMA busy_timeout=4000'); try { return /^\s*select/i.test(q) ? d.prepare(q).all(...a) : d.prepare(q).run(...a); } finally { d.close(); } };
   w.flags = (f) => Object.assign(S.flags, f);
   w.ai = () => w.call('ai.save', { kind: 'compatible', name: 'Test AI', base_url: `${mock}/ai/v1`, key: 'test-key-1234567890' });

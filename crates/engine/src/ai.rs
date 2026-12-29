@@ -359,12 +359,18 @@ async fn local_route(eng: &Engine, model: &str, only: bool) -> Result<()> {
     eng.db.run("UPDATE providers SET enabled=1 WHERE id=?1", &[&id])?;
     let base = eng.db.one("SELECT base_url FROM providers WHERE id=?1", &[&id])?.map(|p| p.s("base_url")).unwrap_or_default();
     let eyes = sees(&base, model).await;
+    let mut all = vec![];
     for (task, ..) in TASKS.iter().filter(|t| t.0 != "transcription") {
         let old = eng.db.one("SELECT * FROM routes WHERE task=?1", &[task])?.and_then(|r| r["chain"].as_array().cloned()).unwrap_or_default();
         let mut c: Vec<Value> = if *task == "vision" && !eyes { vec![] } else { vec![json!({"provider": id, "model": model})] };
         if !only { c.extend(old.into_iter().filter(|x| x.s("provider") != id)); }
-        write_route(eng, task, &json!(c))?;
+        all.push((*task, json!(c).to_string()));
     }
+    // All tasks change over together, so nothing runs with half of them on the old AI.
+    eng.db.tx(|c| {
+        for (task, chain) in &all { c.execute("INSERT INTO routes(task,chain_json) VALUES(?1,?2) ON CONFLICT(task) DO UPDATE SET chain_json=excluded.chain_json", [*task, chain.as_str()])?; }
+        Ok(())
+    })?;
     resume_waiting(eng)?;
     eng.log("success", &Ctx::default(), &format!("{model} on this PC now does the AI work."), None);
     eng.changed(&["providers"]);
