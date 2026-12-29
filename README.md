@@ -4,6 +4,11 @@ A Windows app that finds content for your social brands, turns it into finished 
 
 - [Setup: AI, YouTube, Instagram](docs/setup.md)
 - [Everyday use](docs/using.md)
+- [Privacy policy](PRIVACY.md)
+
+## How Clipflow uses your YouTube account
+
+When you connect a channel, Clipflow uploads the videos you approve, sets their release time and thumbnail, and shows their statistics. Your data stays on your PC. See the [privacy policy](PRIVACY.md).
 
 **Get the installer:** open the newest green "Windows build" under the repository's Actions tab, download `clipflow-installer` and run the setup file inside.
 
