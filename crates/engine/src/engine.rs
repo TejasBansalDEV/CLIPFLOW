@@ -21,6 +21,8 @@ pub struct Endpoints {
     pub rupload: String,
     pub github_api: String,
     pub huggingface: String,
+    pub trends: String,
+    pub ollama: String,
 }
 impl Default for Endpoints {
     fn default() -> Self {
@@ -35,6 +37,8 @@ impl Default for Endpoints {
             rupload: "https://rupload.facebook.com".into(),
             github_api: "https://api.github.com".into(),
             huggingface: "https://huggingface.co".into(),
+            trends: "https://trends.google.com".into(),
+            ollama: "http://localhost:11434".into(),
         }
     }
 }
@@ -150,6 +154,11 @@ impl Engine {
         self.changed(&["notifications"]);
     }
 
+    pub fn total_mb(&self) -> u64 {
+        let mut s = sysinfo::System::new();
+        s.refresh_memory();
+        s.total_memory() / 1024 / 1024
+    }
     pub fn free_mb(&self) -> u64 {
         if let Some(m) = self.cfg.fake_free_mb { return m; }
         let mut s = sysinfo::System::new();

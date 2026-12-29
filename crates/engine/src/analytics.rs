@@ -27,11 +27,18 @@ pub async fn sync_job(cx: JobCtx) -> Result<()> {
         let ids: Vec<String> = posts.iter().map(|p| p.s("remote_id")).collect();
         for (vid, m) in youtube::stats(eng, &acc, &ids).await? { if let Some(p) = posts.iter().find(|p| p.s("remote_id") == vid) { store(eng, &a, Some(p), &m)?; } }
     } else {
-        store(eng, &a, None, &json!({"followers": meta::followers(eng, &a).await?}))?;
+        let a = meta::learn(eng, &a).await?;
+        match meta::followers(eng, &a).await {
+            Ok(n) => store(eng, &a, None, &json!({"followers": n}))?,
+            Err(e) if e.code == "permissions" => cx.warn("Meta doesn't share the follower count of this account.", None),
+            Err(e) => return Err(e),
+        }
         for p in &posts {
+            if a.s("platform") == "instagram" && !meta::allowed(&a, "numbers") { cx.note("No statistics: your Meta app doesn't have that permission. Posting is not affected."); break; }
             cx.check()?;
             match meta::insights(eng, &a, &p.s("remote_id")).await {
                 Ok(m) => store(eng, &a, Some(p), &m)?,
+                Err(e) if e.code == "permissions" => { meta::refused(eng, &acc, "numbers")?; cx.warn("Meta doesn't share statistics with your app. Posting is not affected.", None); break; }
                 Err(e) if e.kind == Kind::Permanent && e.code != "account_expired" => cx.warn("No numbers for one post yet.", Some(&e.message)),
                 Err(e) => return Err(e),
             }

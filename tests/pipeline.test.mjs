@@ -8,7 +8,7 @@ try {
   console.log('Brands and sources');
   eq((await w.err('brands.save', { name: ' ' })).kind, 'invalid', 'a brand needs a name');
   ok(await w.err('brands.save', { name: 'X', mode: 'automatic' }), 'automatic mode needs explicit permission');
-  const b = await w.call('brands.save', { name: 'Rise Stories', niche: 'Founders and unusual businesses', audience: 'Young entrepreneurs' });
+  const b = await w.call('brands.save', { name: 'Rise Stories', niche: 'Founders and unusual businesses', audience: 'Young entrepreneurs', autopilot: false });
   const d = await w.call('sources.detect', { url: `${w.mock}/feed.xml` });
   eq([d.kind, d.preview.length], ['rss', 2], 'feed recognised with a preview');
   const yt = await w.call('sources.detect', { url: 'https://www.youtube.com/@founders' });
@@ -29,7 +29,7 @@ try {
   ok(!JSON.stringify(ai).includes('test-key-1234567890'), 'the key never comes back to the interface');
   eq(ai.tasks.find((t) => t.task === 'transcription').chain[0].model, 'whisper-1', 'speech to text got a fitting model');
   const items = await w.until('scored', async () => { const l = (await w.call('items.list', { brand: b.id })).rows; return l.every((i) => i.status !== 'new') && l; });
-  ok(items[0].score > 80 && items.find((i) => /weather/.test(i.title)).score < 40, 'finds are rated by fit');
+  ok(items[0].score > 80 && items.find((i) => /weather/.test(i.title)).score <= 40, 'finds are rated, and a trend cannot rescue one that does not fit', items.map((i) => [i.title, i.score]));
   await w.call('sources.check', { id: src.id });
   await w.until('second check', async () => (await w.call('activity.list')).some((a) => /nothing new/.test(a.message)));
   await fetch(`${w.mock}/__feed`, { method: 'POST', body: JSON.stringify({ title: 'The Baker Who Trusted Late Trains!', slug: 'copy-of-story' }) });
@@ -39,7 +39,7 @@ try {
 
   console.log('Making videos');
   const art = items.find((i) => /baker/.test(i.title));
-  ok(/article/.test(art.blocked), 'an article says it needs a video file', art.blocked);
+  eq([art.blocked, art.as_text], [null, true], 'an article is ready to become a text post');
   await w.call('items.attach', { id: art.id, path: fixture('speech.mp4') });
   await w.call('brands.save', { id: b.id, autopilot: false, edit: { min_s: 10, max_s: 25, context_card: true } });
   await w.call('items.make', { id: art.id });

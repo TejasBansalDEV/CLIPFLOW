@@ -216,8 +216,9 @@ pub fn parse_feed(body: &str, base: &str) -> Result<(String, Vec<Found>)> {
         let url = e.links.iter().find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate").or(e.links.first()).map(|l| l.href.clone())?;
         let title = plain(&e.title?.content);
         let mut desc = e.summary.map(|s| plain(&s.content)).unwrap_or_default();
-        let (mut thumb, mut media, mut dur) = (None, None, None);
+        let (mut thumb, mut media, mut dur, mut views) = (None, None, None, None);
         for m in &e.media {
+            if let Some(v) = m.community.as_ref().and_then(|c| c.stats_views) { views = Some(v); }
             thumb = thumb.or_else(|| m.thumbnails.first().map(|t| t.image.uri.clone()));
             if desc.is_empty() { desc = m.description.as_ref().map(|d| plain(&d.content)).unwrap_or_default(); }
             dur = dur.or(m.duration.map(|d| d.as_secs_f64()));
@@ -229,6 +230,7 @@ pub fn parse_feed(body: &str, base: &str) -> Result<(String, Vec<Found>)> {
         }
         for l in &e.links { if l.media_type.as_deref().map(|t| t.starts_with("video/")).unwrap_or(false) { media = Some(l.href.clone()); } }
         let mut meta = json!({});
+        if let Some(v) = views { meta["views"] = json!(v); }
         if let Some(m) = &media { if youtube_video_id(m).is_none() && !m.contains("youtube.com/v/") { meta["media_url"] = json!(m); } }
         let video = youtube_video_id(&url).is_some() || meta.get("media_url").is_some();
         Some(Found {
@@ -238,7 +240,7 @@ pub fn parse_feed(body: &str, base: &str) -> Result<(String, Vec<Found>)> {
     }).filter(|f| !f.title.is_empty()).collect();
     Ok((name, out))
 }
-fn plain(s: &str) -> String {
+pub fn plain(s: &str) -> String {
     let t = if s.contains('<') { scraper::Html::parse_fragment(s).root_element().text().collect::<Vec<_>>().join(" ") } else { s.into() };
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -283,6 +285,31 @@ pub async fn video_in_page(eng: &Engine, url: &str) -> Result<Option<String>> {
         if let Some(v) = youtube_video_id(u.as_str()) { return Ok(Some(format!("https://www.youtube.com/watch?v={v}"))); }
     }
     Ok(None)
+}
+
+/// “www.example.com/story” becomes “example.com”.
+pub fn site_name(url: &str) -> String { url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default() }
+/// The readable text of an article, without menus, adverts and comments.
+pub async fn article_text(eng: &Engine, url: &str) -> Result<String> {
+    let Some((b, ..)) = get_text(eng, url, None).await? else { return Ok(String::new()) };
+    Ok(page_text(&b))
+}
+pub fn page_text(body: &str) -> String {
+    let doc = scraper::Html::parse_document(body);
+    let grab = |s: &str| -> String {
+        let mut out: Vec<String> = vec![];
+        for p in doc.select(&sel(s)) {
+            let t = plain(&p.text().collect::<Vec<_>>().join(" "));
+            if t.split_whitespace().count() >= 8 && !out.contains(&t) { out.push(t); }
+        }
+        out.join("\n")
+    };
+    let mut best = String::new();
+    for s in ["article p, article li", "main p, main li", "p"] { let t = grab(s); if t.len() > best.len() { best = t; } if best.len() > 600 { break; } }
+    if best.len() < 200 {
+        if let Some(d) = doc.select(&sel(r#"meta[property="og:description"],meta[name="description"]"#)).next().and_then(|m| m.value().attr("content")) { best = format!("{}\n{best}", plain(d)); }
+    }
+    best.trim().into()
 }
 
 pub async fn add(eng: &Engine, p: &Value) -> Result<Value> {
@@ -355,7 +382,11 @@ pub fn store(eng: &Engine, s: &Value, found: &[Found]) -> Result<(usize, usize)>
     let first = s["last_checked_at"].is_null();
     for f in found.iter().take(if first { 15 } else { 200 }) {
         let (key, fp) = (dedupe_key(&f.url), fingerprint(&f.title, &f.url));
-        if eng.db.int("SELECT count(*) FROM items WHERE brand_id=?1 AND dedupe_key=?2", &[&brand, &key])? > 0 { continue; }
+        if eng.db.int("SELECT count(*) FROM items WHERE brand_id=?1 AND dedupe_key=?2", &[&brand, &key])? > 0 {
+            // Seen before: only its view count may have moved.
+            if let Some(v) = f.meta.on("views") { eng.db.run("UPDATE items SET meta_json=json_set(meta_json,'$.views',?3) WHERE brand_id=?1 AND dedupe_key=?2", &[&brand, &key, &v])?; }
+            continue;
+        }
         if eng.db.int("SELECT count(*) FROM items WHERE brand_id=?1 AND fingerprint=?2", &[&brand, &fp])? > 0 { dup += 1; continue; }
         let t = now();
         added += eng.db.run("INSERT OR IGNORE INTO items(id,brand_id,source_id,kind,title,url,dedupe_key,fingerprint,author,published_at,duration_s,description,thumbnail_url,rights,rights_note,meta_json,discovered_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?17)",
@@ -412,7 +443,10 @@ pub async fn check_job(cx: JobCtx) -> Result<()> {
             let next = if e.kind == Kind::Retry { next } else { now() + s.n("interval_min").max(720) * 60_000 };
             eng.db.run("UPDATE sources SET last_checked_at=coalesce(last_checked_at,NULL),next_check_at=?2,last_status='error',last_error=?3,last_hint=?4 WHERE id=?1", &[&sid, &next, &e.message, &e.hint])?;
             eng.changed(&["sources"]);
-            return Err(e);
+            if e.kind != Kind::Permanent { return Err(e); }
+            // The source itself shows what is wrong, so it is said once instead of piling up as failed jobs.
+            if s.s("last_error") != e.message { cx.warn(&format!("{}: {}", s.s("name"), e.message), e.detail.as_deref()); }
+            return Ok(());
         }
     }
     eng.changed(&["sources"]);

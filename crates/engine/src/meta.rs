@@ -22,7 +22,7 @@ async fn answer(eng: &Engine, acc: Option<&str>, r: reqwest::RequestBuilder) -> 
         (_, 2207026) => Error::permanent("format", "Instagram didn't accept the video format."),
         (_, 2207050) => Error::permanent("restricted", "This Instagram account is restricted right now.").hint("Open the Instagram app and resolve any notices there."),
         (_, 2207051) => Error::permanent("spam", "Instagram blocked this post as suspected spam.").hint("Wait a day, then change the text and try again."),
-        (10 | 200..=299, _) => Error::permanent("permissions", "Clipflow doesn't have the permission it needs from Meta.").hint("Reconnect in Integrations and allow every permission."),
+        (10 | 200..=299, _) => Error::permanent("permissions", "Your Meta app isn't allowed to do this.").hint("Add the missing permission to your Meta app, then connect again in Integrations."),
         (110, _) => Error::permanent("not_professional", "This profile isn't a professional Instagram account, so apps can't read it.").hint("Only business and creator accounts can be monitored."),
         (1 | 2, _) => Error::retry("platform_down", "Meta is having problems right now.").after(180),
         _ if st >= 500 => Error::retry("platform_down", "Meta is having problems right now.").after(180),
@@ -38,6 +38,49 @@ async fn post(eng: &Engine, acc: &str, path: &str, b: &Value) -> Result<Value> {
     answer(eng, Some(acc), eng.http.post(graph(eng, path)).json(b).bearer_auth(tok(eng, acc)?).timeout(Duration::from_secs(120))).await
 }
 
+// ---------- what this Meta app may do ----------
+
+/// The permission behind each thing Clipflow wants to do.
+fn needs(platform: &str, what: &str) -> &'static str {
+    match (platform, what) { ("instagram", "publish") => "instagram_content_publish", ("instagram", _) => "instagram_manage_insights", (_, "publish") => "pages_manage_posts", _ => "read_insights" }
+}
+/// False once Meta told us, at sign-in or by refusing, that this account can't be used for `what`.
+pub fn allowed(a: &Value, what: &str) -> bool {
+    let m = &a["meta"];
+    if m["refused"].b(what) { return false; }
+    m["granted"].as_array().map(|g| g.is_empty() || g.iter().any(|x| x == needs(&a.s("platform"), what))).unwrap_or(true)
+}
+pub fn refused(eng: &Engine, acc: &str, what: &str) -> Result<()> {
+    eng.db.run("UPDATE accounts SET meta_json=json_set(json_set(meta_json,'$.refused',json(coalesce(json_extract(meta_json,'$.refused'),'{}'))),'$.refused.'||?2,json('true')) WHERE id=?1", &[&acc, &what])?;
+    eng.changed(&["accounts"]);
+    Ok(())
+}
+/// In plain words, what won't work with an account. Shown next to it in Integrations.
+pub fn limits(a: &Value) -> Vec<String> {
+    if a.s("platform") == "youtube" { return vec![]; }
+    let mut out = vec![];
+    if !allowed(a, "publish") { out.push(format!("Can't post here yet. Your Meta app is missing {}.", needs(&a.s("platform"), "publish"))); }
+    if !allowed(a, "numbers") { out.push(format!("No statistics, because your Meta app is missing {}. Posting is not affected.", needs(&a.s("platform"), "numbers"))); }
+    out
+}
+/// The permissions a sign-in really carries, straight from Meta. None if Meta won't say.
+async fn granted(eng: &Engine, cid: &str, secret: &str, token: &str) -> Option<Vec<String>> {
+    let v = answer(eng, None, eng.http.get(graph(eng, "debug_token")).query(&[("input_token", token)]).bearer_auth(format!("{cid}|{secret}")).timeout(Duration::from_secs(40))).await.ok()?;
+    let l: Vec<String> = v["data"]["scopes"].as_array()?.iter().filter_map(|s| s.as_str().map(String::from)).collect();
+    (!l.is_empty()).then_some(l)
+}
+/// Accounts connected by an earlier version don't have this list yet.
+pub async fn learn(eng: &Engine, a: &Value) -> Result<Value> {
+    if a["meta"]["granted"].is_array() { return Ok(a.clone()); }
+    let (Ok((cid, secret)), Ok(t)) = (oauth::app(eng, "meta"), tok(eng, &a.s("id"))) else { return Ok(a.clone()) };
+    let Some(g) = granted(eng, &cid, &secret, &t).await else { return Ok(a.clone()) };
+    eng.db.run("UPDATE accounts SET meta_json=json_set(meta_json,'$.granted',json(?2)) WHERE id=?1", &[&a.s("id"), &json!(g).to_string()])?;
+    eng.changed(&["accounts"]);
+    let mut a = a.clone();
+    a["meta"]["granted"] = json!(g);
+    Ok(a)
+}
+
 pub async fn connect(eng: &Engine, cid: &str, secret: &str, code: &str, redirect: &str, brand: Option<String>) -> Result<String> {
     let v = answer(eng, None, eng.http.post(graph(eng, "oauth/access_token")).form(&[("client_id", cid), ("client_secret", secret), ("redirect_uri", redirect), ("code", code)])).await
         .map_err(|e| if e.kind == Kind::Permanent { Error::permanent("sign_in", "Meta didn't accept the sign-in.").hint("Check the app ID and secret, and that the redirect address is saved in your Meta app.").detail(e.detail.unwrap_or_default()) } else { e })?;
@@ -49,6 +92,7 @@ pub async fn connect(eng: &Engine, cid: &str, secret: &str, code: &str, redirect
     let p = answer(eng, None, eng.http.get(graph(eng, "me/accounts")).query(&[("fields", "id,name,access_token,followers_count,picture{url},instagram_business_account{id,username,name,profile_picture_url,followers_count}"), ("limit", "100")]).bearer_auth(&user)).await?;
     let pages = p["data"].as_array().cloned().unwrap_or_default();
     if pages.is_empty() { return Err(Error::permanent("no_page", "No Facebook Page was shared with Clipflow.").hint("Your Instagram account must be linked to a Facebook Page you manage. Connect again and select that Page.")); }
+    let can = granted(eng, cid, secret, &user).await.unwrap_or_default();
     let igs = pages.iter().filter(|p| !p["instagram_business_account"].is_null()).count();
     let mut names = vec![];
     for pg in &pages {
@@ -57,13 +101,19 @@ pub async fn connect(eng: &Engine, cid: &str, secret: &str, code: &str, redirect
         // With one Instagram account the choice of brand is obvious; otherwise the owner assigns them.
         let b = if igs == 1 && !ig.is_null() { brand.as_deref() } else { None };
         if !ig.is_null() {
-            oauth::upsert_account(eng, "instagram", &ig.s("id"), &ig.os("name").unwrap_or(ig.s("username")), &format!("@{}", ig.s("username")), &ig.s("profile_picture_url"), &json!({"page_id": pg.s("id"), "followers": ig.on("followers_count")}), expires, b, &t)?;
+            oauth::upsert_account(eng, "instagram", &ig.s("id"), &ig.os("name").unwrap_or(ig.s("username")), &format!("@{}", ig.s("username")), &ig.s("profile_picture_url"), &json!({"page_id": pg.s("id"), "followers": ig.on("followers_count"), "granted": can}), expires, b, &t)?;
             names.push(format!("@{}", ig.s("username")));
         }
-        oauth::upsert_account(eng, "facebook", &pg.s("id"), &pg.s("name"), "", &pg["picture"]["data"].s("url"), &json!({"followers": pg.on("followers_count")}), expires, None, &t)?;
+        oauth::upsert_account(eng, "facebook", &pg.s("id"), &pg.s("name"), "", &pg["picture"]["data"].s("url"), &json!({"followers": pg.on("followers_count"), "granted": can}), expires, None, &t)?;
     }
     crate::analytics::queue_all(eng)?;
-    if names.is_empty() { return Ok("Facebook Page connected. No professional Instagram account is linked to it yet.".into()); }
+    // Instagram profiles that couldn't be read before may work now.
+    eng.db.run("UPDATE sources SET next_check_at=?1,last_status=NULL,last_error=NULL,last_hint=NULL WHERE kind='instagram' AND last_status='error'", &[&now()])?;
+    eng.changed(&["sources"]);
+    if names.is_empty() {
+        return Ok(if !can.is_empty() && !can.iter().any(|c| c == "instagram_basic") { "Facebook Page connected, but not Instagram: your Meta app is missing the permission instagram_basic. Add it to the configuration and connect again.".into() }
+            else { "Facebook Page connected, but Meta shared no Instagram account with it. Connect again and select both the Page and the Instagram account.".into() });
+    }
     Ok(format!("Instagram connected: {}", names.join(", ")))
 }
 
@@ -78,13 +128,23 @@ pub fn warn_expiring(eng: &Engine) -> Result<()> {
     Ok(())
 }
 
+fn no_reading() -> Error {
+    Error::permanent("no_reading", "Meta doesn't let your app read other people's Instagram profiles.")
+        .hint("That needs the permission instagram_manage_insights, and Meta may ask for an app review. Use the creator's YouTube channel or a website instead. Posting to your own Instagram is not affected.")
+}
+
 /// Recent videos of another professional account, through Instagram's own business discovery.
 pub async fn discover(eng: &Engine, handle: &str) -> Result<Vec<Found>> {
     if !regex::Regex::new(r"^[A-Za-z0-9._]{1,30}$").unwrap().is_match(handle) { return Err(Error::invalid("That isn't a valid Instagram name.")); }
     let a = eng.db.one("SELECT * FROM accounts WHERE platform='instagram' AND status='connected' ORDER BY created_at LIMIT 1", &[])?
         .ok_or_else(|| Error::permanent("needs_account", "Reading Instagram profiles needs a connected Instagram account.").hint("Connect yours in Integrations. This source starts working by itself afterwards."))?;
+    let a = learn(eng, &a).await?;
+    if !allowed(&a, "read") { return Err(no_reading()); }
     let f = format!("business_discovery.username({handle}){{username,name,media.limit(25){{id,caption,media_type,media_product_type,media_url,permalink,thumbnail_url,timestamp}}}}");
-    let v = get(eng, &a.s("id"), &a.s("external_id"), &[("fields", &f)]).await?;
+    let v = match get(eng, &a.s("id"), &a.s("external_id"), &[("fields", &f)]).await {
+        Err(e) if e.code == "permissions" => { refused(eng, &a.s("id"), "read")?; return Err(no_reading().detail(e.detail.unwrap_or_default())); }
+        r => r?,
+    };
     let d = &v["business_discovery"];
     Ok(d["media"]["data"].as_array().into_iter().flatten().filter(|m| m.s("media_type") == "VIDEO").map(|m| {
         let cap = m.s("caption");
@@ -101,7 +161,7 @@ pub async fn discover(eng: &Engine, handle: &str) -> Result<Vec<Found>> {
 
 pub async fn quota(eng: &Engine, a: &Value) -> Result<()> {
     let v = match get(eng, &a.s("id"), &format!("{}/content_publishing_limit", a.s("external_id")), &[("fields", "quota_usage,config")]).await {
-        Ok(v) => v, Err(e) if e.code == "platform" => return Ok(()), Err(e) => return Err(e) };
+        Ok(v) => v, Err(e) if ["platform", "permissions"].contains(&e.code.as_str()) => return Ok(()), Err(e) => return Err(e) };
     let d = &v["data"][0];
     if let (Some(u), Some(t)) = (d.on("quota_usage"), d["config"].on("quota_total")) { if u >= t { return Err(Error::wait("quota", format!("This account used all {t} posts Instagram allows through apps in 24 hours."), 2 * 3600)); } }
     Ok(())

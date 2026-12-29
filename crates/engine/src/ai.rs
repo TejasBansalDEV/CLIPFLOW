@@ -19,6 +19,7 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("gemini", "Google Gemini", "https://generativelanguage.googleapis.com"),
     ("groq", "Groq", "https://api.groq.com/openai/v1"),
     ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+    ("ollama", "This PC (Ollama)", ""),
     ("compatible", "Other (OpenAI-compatible)", ""),
 ];
 
@@ -59,14 +60,16 @@ pub fn list(eng: &Engine) -> Result<Value> {
 pub async fn save(eng: &Engine, p: &Value) -> Result<Value> {
     let kind = p.need("kind", "A provider")?;
     let def = KINDS.iter().find(|k| k.0 == kind).ok_or_else(|| Error::invalid("Choose a provider."))?;
-    let base = p.os("base_url").unwrap_or(def.2.into()).trim().trim_end_matches('/').to_string();
+    let base = p.os("base_url").unwrap_or(if kind == "ollama" { eng.cfg.endpoints.ollama.clone() } else { def.2.into() }).trim().trim_end_matches('/').to_string();
     let u = url::Url::parse(&base).map_err(|_| Error::invalid("Enter the service address, for example http://localhost:11434/v1"))?;
     let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if u.scheme() != "https" && !local { return Err(Error::invalid("The service address must start with https:// so your key stays private.")); }
-    let id = p.os("id").unwrap_or_else(id);
+    // One PC, one Ollama.
+    let same = if kind == "ollama" { eng.db.one("SELECT id FROM providers WHERE kind='ollama'", &[])?.map(|r| r.s("id")) } else { None };
+    let id = p.os("id").or(same).unwrap_or_else(id);
     let old = eng.db.one("SELECT * FROM providers WHERE id=?1", &[&id])?;
     let key = p.s("key").trim().to_string();
-    if key.is_empty() && kind != "compatible" && secrets::get(&eng.db, &secret_id(&id)).ok().flatten().is_none() { return Err(Error::invalid("Paste your API key.")); }
+    if key.is_empty() && !keyless(&kind) && secrets::get(&eng.db, &secret_id(&id)).ok().flatten().is_none() { return Err(Error::invalid("Paste your API key.")); }
     // A stored key must never be sent to a different address than the one it was saved for.
     if let Some(o) = &old { if key.is_empty() && o.s("base_url") != base && o.s("kind") != "compatible" { return Err(Error::invalid("Enter the key again when changing the service address.")); } }
     secrets::remember(&key);
@@ -77,7 +80,7 @@ pub async fn save(eng: &Engine, p: &Value) -> Result<Value> {
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,base_url=excluded.base_url,models_json=excluded.models_json,status='ok',last_error=NULL,last_hint=NULL,blocked_until=NULL,last_ok_at=excluded.last_ok_at",
         &[&id, &kind, &name, &base, &json!(models).to_string(), &now()])?;
     if !key.is_empty() { secrets::put(&eng.db, &secret_id(&id), &key)?; }
-    if old.is_none() { auto_route(eng, &id, &kind, &models)?; }
+    if old.is_none() { auto_route(eng, &id, &kind, &models, &base).await?; }
     resume_waiting(eng)?;
     eng.log("success", &Ctx::default(), &format!("{name} connected. {} models available.", models.len()), None);
     eng.changed(&["providers"]);
@@ -134,7 +137,7 @@ fn is_chat(kind: &str, m: &str) -> bool {
 fn pick_model(kind: &str, models: &[String]) -> Option<String> {
     if kind == "anthropic" { if let Some(m) = models.iter().find(|m| *m == "claude-opus-5-6") { return Some(m.clone()); } }
     let chat: Vec<&String> = models.iter().filter(|m| is_chat(kind, m)).collect();
-    let prefer: &[&str] = match kind { "openai" => &["mini"], "gemini" => &["flash-latest", "flash"], "groq" => &["gpt-oss-120b", "llama-3.3-70b", "70b"], "anthropic" => &["opus", "sonnet"], _ => &[] };
+    let prefer: &[&str] = match kind { "openai" => &["mini"], "gemini" => &["flash-latest", "flash"], "groq" => &["gpt-oss-120b", "llama-3.3-70b", "70b"], "anthropic" => &["opus", "sonnet"], "ollama" => &["qwen3.5", "gemma", "qwen"], _ => &[] };
     let stable = |m: &&&String| !m.contains("preview") && !m.contains("exp") && !m.contains("lite");
     for p in prefer {
         let mut c: Vec<_> = chat.iter().filter(|m| m.contains(p)).collect();
@@ -143,17 +146,19 @@ fn pick_model(kind: &str, models: &[String]) -> Option<String> {
     }
     chat.first().map(|s| s.to_string())
 }
-fn auto_route(eng: &Engine, id: &str, kind: &str, models: &[String]) -> Result<()> {
+fn keyless(kind: &str) -> bool { matches!(kind, "compatible" | "ollama") }
+async fn auto_route(eng: &Engine, id: &str, kind: &str, models: &[String], base: &str) -> Result<()> {
     let routes = eng.db.all("SELECT * FROM routes", &[])?;
     for (task, ..) in TASKS {
         let model = if *task == "transcription" {
             match kind {
                 "gemini" => pick_model(kind, models),
-                "anthropic" => None,
+                "anthropic" | "ollama" => None,
                 _ => models.iter().find(|m| m.as_str() == "whisper-large-v3-turbo").or(models.iter().find(|m| m.contains("whisper"))).or(models.iter().find(|m| is_transcriber(m))).cloned(),
             }
         } else { pick_model(kind, models) };
         let Some(model) = model else { continue };
+        if kind == "ollama" && *task == "vision" && !sees(base, &model).await { continue; }
         let mut chain = routes.iter().find(|r| r.s("task") == *task).and_then(|r| r["chain"].as_array().cloned()).unwrap_or_default();
         chain.push(json!({"provider": id, "model": model}));
         write_route(eng, task, &json!(chain))?;
@@ -165,10 +170,12 @@ async fn list_models(eng: &Engine, kind: &str, base: &str, key: &str) -> Result<
     let r = match kind {
         "anthropic" => eng.http.get(format!("{base}/v1/models?limit=100")).header("x-api-key", key).header("anthropic-version", ANTHROPIC_VERSION),
         "gemini" => eng.http.get(format!("{base}/v1beta/models?pageSize=200")).header("x-goog-api-key", key),
+        "ollama" => patient()?.get(format!("{base}/api/tags")),
         _ => { let r = eng.http.get(format!("{base}/models")); if key.is_empty() { r } else { r.bearer_auth(key) } }
     };
     let v = send(r.timeout(Duration::from_secs(40)), kind).await?;
-    let mut out: Vec<String> = if kind == "gemini" {
+    if kind == "ollama" && v["models"].as_array().map(|m| m.is_empty()).unwrap_or(true) { return Err(Error::permanent("no_models", "Ollama is running, but it has no model yet.").hint("Choose a model above. Clipflow downloads it for you.")); }
+    let mut out: Vec<String> = if kind == "ollama" { v["models"].as_array().into_iter().flatten().map(|m| m.s("name")).collect() } else if kind == "gemini" {
         v["models"].as_array().into_iter().flatten()
             .filter(|m| m["supportedGenerationMethods"].as_array().map(|a| a.iter().any(|x| x == "generateContent")).unwrap_or(true))
             .map(|m| m.s("name").trim_start_matches("models/").to_string()).collect()
@@ -184,7 +191,11 @@ async fn list_models(eng: &Engine, kind: &str, base: &str, key: &str) -> Result<
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 
 async fn send(r: reqwest::RequestBuilder, kind: &str) -> Result<Value> {
-    let res = r.send().await?;
+    let res = match r.send().await {
+        Err(e) if kind == "ollama" && e.is_connect() => return Err(not_running()),
+        Err(e) if kind == "ollama" && e.is_timeout() => return Err(Error::permanent("ai_slow", "The model on this PC took too long to answer.").hint("Choose a smaller model in AI Providers, or close other programs.")),
+        r => r?,
+    };
     let st = res.status().as_u16();
     let after = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
     let body = res.text().await?;
@@ -196,7 +207,11 @@ async fn send(r: reqwest::RequestBuilder, kind: &str) -> Result<Value> {
     let msg = v["error"]["message"].as_str().or(v["error"].as_str()).or(v["message"].as_str()).unwrap_or("").to_string();
     let low = msg.to_lowercase();
     let who = KINDS.iter().find(|k| k.0 == kind).map(|k| k.1).unwrap_or("The AI service");
-    let e = if st == 401 || low.contains("api key not valid") || low.contains("invalid api key") || low.contains("api key expired") {
+    let e = if kind == "ollama" && low.contains("memory") {
+        Error::retry("ai_memory", "The model on this PC needs more free memory than there is.").after(300).hint("Close other programs, or choose a smaller model in AI Providers. Clipflow keeps trying.")
+    } else if kind == "ollama" && st == 404 {
+        Error::permanent("ai_model", "The chosen model isn't downloaded on this PC.").hint("Open AI Providers and download it again, or choose another one.")
+    } else if st == 401 || low.contains("api key not valid") || low.contains("invalid api key") || low.contains("api key expired") {
         Error::permanent("ai_key", format!("{who} rejected the API key. It may be wrong, expired or revoked.")).hint("Paste a new key in AI Providers.")
     } else if low.contains("quota") && low.contains("billing") || low.contains("credit balance") || low.contains("insufficient_quota") || st == 402 || v["error"]["code"] == "insufficient_quota" {
         Error::permanent("ai_credit", format!("Your {who} account has no credit left.")).hint("Add credit on their website, or switch to another provider. A chat subscription doesn't include API use.")
@@ -238,6 +253,18 @@ async fn call_text(eng: &Engine, p: &Value, model: &str, key: &str, a: &Ask<'_>)
             let text = v["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").map(|b| b.s("text")).collect::<String>();
             Ok(Raw { text, input: v["usage"].n("input_tokens") + v["usage"].n("cache_read_input_tokens") + v["usage"].n("cache_creation_input_tokens"), output: v["usage"].n("output_tokens") })
         }
+        "ollama" => {
+            // Room for the question and the answer. Kept as small as possible, because it is taken from the PC's memory.
+            let need = (sys.len() + a.user.len()) as f64 / 3.2 + b64.len() as f64 * 700.0 + 2600.0;
+            let room = ((need / 1024.0).ceil() as i64 * 1024).clamp(4096, 32_768);
+            let mut user = json!({"role": "user", "content": a.user});
+            if !b64.is_empty() { user["images"] = json!(b64); }
+            let body = json!({"model": model, "stream": false, "think": false, "keep_alive": "3m", "format": a.schema,
+                "messages": [{"role": "system", "content": sys}, user], "options": {"num_ctx": room, "num_predict": 2400, "temperature": 0.4}});
+            let v = send(patient()?.post(format!("{base}/api/chat")).json(&body), &kind).await?;
+            if v.s("done_reason") == "length" { return Err(Error::retry("ai_cut_off", "The model on this PC got stuck in its answer.").hint("Try a larger model in AI Providers.")); }
+            Ok(Raw { text: v["message"].s("content"), input: v.n("prompt_eval_count"), output: v.n("eval_count") })
+        }
         "gemini" => {
             let mut parts: Vec<Value> = b64.iter().map(|d| json!({"inline_data":{"mime_type":"image/jpeg","data":d}})).collect();
             parts.push(json!({"text": a.user}));
@@ -262,6 +289,119 @@ async fn call_text(eng: &Engine, p: &Value, model: &str, key: &str, a: &Ask<'_>)
         }
     }
 }
+// ---------- models on this PC ----------
+
+fn not_running() -> Error { Error::retry("ai_down", "Ollama isn't running on this PC.").after(120).hint("Open Ollama from the Start menu. If you don't have it, install it from ollama.com. Clipflow continues by itself.") }
+/// A small PC may think for many minutes before the first word arrives.
+fn patient() -> Result<reqwest::Client> { Ok(reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45 * 60)).build()?) }
+async fn sees(base: &str, model: &str) -> bool {
+    let Ok(c) = patient() else { return false };
+    let r = c.post(format!("{base}/api/show")).timeout(Duration::from_secs(20)).json(&json!({"model": model}));
+    send(r, "ollama").await.ok().and_then(|v| v["capabilities"].as_array().map(|c| c.iter().any(|x| x == "vision"))).unwrap_or(false)
+}
+/// True if the first choice for a task runs on this PC.
+pub fn on_this_pc(eng: &Engine, task: &str) -> bool {
+    chain(eng, task).ok().and_then(|c| c.into_iter().next()).map(|s| s.p.s("kind") == "ollama" || s.p.s("base_url").contains("//localhost") || s.p.s("base_url").contains("//127.0.0.1")).unwrap_or(false)
+}
+/// Lets go of a loaded model, so rendering and speech recognition can use the memory.
+pub async fn free_memory(eng: &Engine) {
+    let Ok(Some(p)) = eng.db.one("SELECT * FROM providers WHERE kind='ollama' AND enabled=1", &[]) else { return };
+    let base = p.s("base_url");
+    let Ok(c) = patient() else { return };
+    let Ok(v) = send(c.get(format!("{base}/api/ps")).timeout(Duration::from_secs(5)), "ollama").await else { return };
+    let routes = eng.db.all("SELECT * FROM routes", &[]).unwrap_or_default();
+    // Only models Clipflow uses. Another program may be working with a different one.
+    let ours = |m: &str| routes.iter().any(|r| r["chain"].as_array().into_iter().flatten().any(|c| c.s("provider") == p.s("id") && c.s("model") == m));
+    for m in v["models"].as_array().into_iter().flatten().map(|m| m.s("name")).filter(|m| ours(m)) {
+        let _ = send(c.post(format!("{base}/api/generate")).timeout(Duration::from_secs(20)).json(&json!({"model": m, "keep_alive": 0})), "ollama").await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+    }
+}
+
+/// Small models that can also look at pictures: name, description, download in GB, free memory it wants in GB.
+const LOCAL: &[(&str, &str, f64, f64)] = &[
+    ("qwen3.5:0.8b", "Smallest", 1.3, 2.0),
+    ("qwen3.5:2b", "Balanced", 2.7, 3.5),
+    ("qwen3.5:4b", "Best writing", 3.3, 5.0),
+];
+pub async fn local_status(eng: &Engine) -> Result<Value> {
+    let base = eng.db.one("SELECT base_url FROM providers WHERE kind='ollama'", &[])?.map(|p| p.s("base_url")).unwrap_or(eng.cfg.endpoints.ollama.clone());
+    let tags = send(patient()?.get(format!("{base}/api/tags")).timeout(Duration::from_secs(4)), "ollama").await.ok();
+    let have: Vec<Value> = tags.iter().flat_map(|t| t["models"].as_array().cloned().unwrap_or_default()).map(|m| json!({"model": m.s("name"), "gb": (m.f("size") / 1e8).round() / 10.0})).collect();
+    let total = eng.total_mb();
+    let best = if total < 7000 { 0 } else if total < 14_000 { 1 } else { 2 };
+    let route = eng.db.one("SELECT * FROM routes WHERE task='script'", &[])?.map(|r| r["chain"][0].clone()).unwrap_or(Value::Null);
+    let using = eng.db.one("SELECT kind FROM providers WHERE id=?1", &[&route.s("provider")])?.filter(|p| p.s("kind") == "ollama").map(|_| route.s("model"));
+    Ok(json!({"running": tags.is_some(), "installed": have, "memory_mb": total, "free_mb": eng.free_mb(), "using": using, "recommended": LOCAL[best].0,
+        "choices": LOCAL.iter().map(|(m, l, gb, need)| json!({"model": m, "label": l, "gb": gb, "need_gb": need, "installed": have.iter().any(|h| h.s("model") == *m)})).collect::<Vec<_>>(),
+        "job": eng.db.one("SELECT id,title,state,progress,message,wait_reason,error,hint,payload_json FROM jobs WHERE kind='tool' AND dedupe='tool:model' AND state IN ('queued','running','waiting','failed') ORDER BY created_at DESC LIMIT 1", &[])?}))
+}
+fn good_name(m: &str) -> bool { !m.is_empty() && m.len() < 120 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c)) }
+/// Uses one model on this PC for everything, downloading it first if needed.
+pub async fn local_use(eng: &Engine, p: &Value) -> Result<Value> {
+    let model = p.s("model").trim().to_string();
+    if !good_name(&model) { return Err(Error::invalid("Choose a model.")); }
+    let st = local_status(eng).await?;
+    if !st.b("running") { return Err(not_running()); }
+    let only = p.get("only").map(|_| p.b("only")).unwrap_or(true);
+    if only {
+        settings::update(eng, &json!({"transcription": "local"}))?;
+        let t = crate::tools::status(eng)?;
+        if t["tools"].as_array().into_iter().flatten().any(|x| ["whisper", "model"].contains(&x.s("id").as_str()) && !x.b("installed")) { crate::tools::queue(eng, "whisper")?; }
+    }
+    if st["installed"].as_array().into_iter().flatten().any(|m| m.s("model") == model) { local_route(eng, &model, only).await?; return Ok(json!({"ready": true})); }
+    crate::jobs::enqueue(eng, crate::jobs::NewJob { kind: "tool", title: format!("Download the AI model {model}"), dedupe: Some("tool:model".into()), payload: json!({"what": "llm", "model": model, "only": only}), priority: 20, ..Default::default() })?;
+    Ok(json!({"ready": false}))
+}
+async fn local_route(eng: &Engine, model: &str, only: bool) -> Result<()> {
+    let r = save(eng, &json!({"kind": "ollama"})).await?;
+    let id = r.s("id");
+    eng.db.run("UPDATE providers SET enabled=1 WHERE id=?1", &[&id])?;
+    let base = eng.db.one("SELECT base_url FROM providers WHERE id=?1", &[&id])?.map(|p| p.s("base_url")).unwrap_or_default();
+    let eyes = sees(&base, model).await;
+    for (task, ..) in TASKS.iter().filter(|t| t.0 != "transcription") {
+        let old = eng.db.one("SELECT * FROM routes WHERE task=?1", &[task])?.and_then(|r| r["chain"].as_array().cloned()).unwrap_or_default();
+        let mut c: Vec<Value> = if *task == "vision" && !eyes { vec![] } else { vec![json!({"provider": id, "model": model})] };
+        if !only { c.extend(old.into_iter().filter(|x| x.s("provider") != id)); }
+        write_route(eng, task, &json!(c))?;
+    }
+    resume_waiting(eng)?;
+    eng.log("success", &Ctx::default(), &format!("{model} on this PC now does the AI work."), None);
+    eng.changed(&["providers"]);
+    Ok(())
+}
+/// Downloads a model through Ollama, which checks every part itself.
+pub async fn pull_job(cx: &crate::jobs::JobCtx) -> Result<()> {
+    use futures_util::StreamExt;
+    let eng = &cx.eng;
+    let p = &cx.job["payload"];
+    let model = p.s("model");
+    cx.stage("tool", &format!("Downloading {model}"))?;
+    let base = eng.db.one("SELECT base_url FROM providers WHERE kind='ollama'", &[])?.map(|p| p.s("base_url")).unwrap_or(eng.cfg.endpoints.ollama.clone());
+    let c = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(300)).build()?;
+    let r = c.post(format!("{base}/api/pull")).json(&json!({"model": model})).send().await.map_err(|e| if e.is_connect() { not_running() } else { e.into() })?;
+    let (mut s, mut buf, mut done, mut parts) = (r.bytes_stream(), String::new(), false, std::collections::HashMap::<String, (f64, f64)>::new());
+    while let Some(b) = s.next().await {
+        cx.check()?;
+        buf += &String::from_utf8_lossy(&b?);
+        while let Some(i) = buf.find('\n') {
+            let l: String = buf.drain(..=i).collect();
+            let Ok(v) = serde_json::from_str::<Value>(l.trim()) else { continue };
+            if let Some(e) = v.os("error") {
+                return Err(if e.contains("does not exist") || e.contains("not found") { Error::permanent("ai_model", format!("Ollama has no model called {model}.")).detail(e) } else { Error::retry("download", "The model could not be downloaded.").detail(e) });
+            }
+            if v.f("total") > 0.0 {
+                parts.insert(v.s("digest"), (v.f("completed"), v.f("total")));
+                let (a, b) = parts.values().fold((0.0, 0.0), |x, y| (x.0 + y.0, x.1 + y.1));
+                cx.progress(a / b * 0.99);
+            }
+            if v.s("status") == "success" { done = true; }
+        }
+    }
+    if !done { return Err(Error::retry("download", "The model download was interrupted. It continues where it stopped.").after(30)); }
+    local_route(eng, &model, p.b("only")).await
+}
+
 async fn gemini(eng: &Engine, base: &str, model: &str, key: &str, sys: &str, parts: Vec<Value>) -> Result<Raw> {
     let body = json!({"systemInstruction":{"parts":[{"text":sys}]},"contents":[{"role":"user","parts":parts}],"generationConfig":{"responseMimeType":"application/json"}});
     let v = send(eng.http.post(format!("{base}/v1beta/models/{model}:generateContent")).header("x-goog-api-key", key).timeout(Duration::from_secs(280)).json(&body), "gemini").await?;
@@ -315,12 +455,12 @@ fn check_cap(eng: &Engine) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 fn record(eng: &Engine, p: &Value, model: &str, task: &str, brand: &Option<String>, project: &Option<String>, input: i64, output: i64, audio: f64, err: Option<&Error>) -> Result<()> {
     let pr = eng.db.one("SELECT * FROM prices WHERE model=?1", &[&model])?;
-    let cost: Option<f64> = pr.and_then(|r| if audio > 0.0 { r.of("minute").map(|m| m * audio / 60.0) } else { Some((r.of("input")? * input as f64 + r.of("output")? * output as f64) / 1e6) });
+    let cost: Option<f64> = if p.s("kind") == "ollama" { Some(0.0) } else { pr.and_then(|r| if audio > 0.0 { r.of("minute").map(|m| m * audio / 60.0) } else { Some((r.of("input")? * input as f64 + r.of("output")? * output as f64) / 1e6) }) };
     eng.db.run("INSERT INTO usage(ts,provider_id,provider_name,model,task,brand_id,project_id,input_tokens,output_tokens,audio_s,cost,ok,error) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
         &[&now(), &p.s("id"), &p.s("name"), &model, &task, brand, project, &input, &output, &audio, &cost, &err.is_none(), &err.map(|e| e.message.clone())])?;
     match err {
         None => { eng.db.run("UPDATE providers SET status='ok',last_error=NULL,last_hint=NULL,blocked_until=NULL,last_ok_at=?2 WHERE id=?1", &[&p.s("id"), &now()])?; }
-        Some(e) if ["ai_key", "ai_credit", "ai_busy", "ai_down"].contains(&e.code.as_str()) => {
+        Some(e) if ["ai_key", "ai_credit", "ai_busy", "ai_down", "ai_memory"].contains(&e.code.as_str()) => {
             let was = p.s("status");
             let until = if e.kind == Kind::Retry { Some(now() + e.after_secs.unwrap_or(60) * 1000) } else { None };
             let st = if e.kind == Kind::Retry { "busy" } else { "error" };
@@ -345,7 +485,7 @@ fn chain(eng: &Engine, task: &str) -> Result<Vec<Step>> {
             Ok(k) => k.unwrap_or_default(),
             Err(e) => { eng.db.run("UPDATE providers SET status='error',last_error=?2,last_hint=?3 WHERE id=?1", &[&p.s("id"), &e.message, &e.hint])?; continue }
         };
-        if key.is_empty() && p.s("kind") != "compatible" { continue; }
+        if key.is_empty() && !keyless(&p.s("kind")) { continue; }
         out.push(Step { p, model: c.s("model"), key });
     }
     if out.is_empty() {
@@ -360,7 +500,7 @@ fn all_failed(errs: Vec<(String, Error)>) -> Error {
     let last = errs.last().map(|e| e.1.clone()).unwrap();
     let detail = errs.iter().map(|(n, e)| format!("{n}: {} {}", e.message, e.detail.clone().unwrap_or_default())).collect::<Vec<_>>().join("\n");
     if let Some((_, r)) = errs.iter().find(|(_, e)| e.code == "ai_refused") { return r.clone().detail(detail); }
-    let provider_side = |e: &Error| ["ai_key", "ai_credit", "ai_busy", "ai_down", "ai_model", "ai_forbidden", "network"].contains(&e.code.as_str());
+    let provider_side = |e: &Error| ["ai_key", "ai_credit", "ai_busy", "ai_down", "ai_memory", "ai_model", "ai_forbidden", "network"].contains(&e.code.as_str());
     if errs.iter().all(|(_, e)| provider_side(e)) {
         let secs = errs.iter().filter(|(_, e)| e.kind == Kind::Retry).map(|(_, e)| e.after_secs.unwrap_or(120)).min().unwrap_or(1800);
         return Error::wait("ai_unavailable", if errs.len() == 1 { last.message.clone() } else { format!("None of your AI providers could answer. {}", last.message) }, secs)
@@ -403,13 +543,14 @@ pub async fn ask(eng: &Engine, a: Ask<'_>) -> Result<Answer> {
 
 /// Timed words from a compressed audio file.
 pub async fn transcribe(eng: &Engine, audio: &std::path::Path, secs: f64, brand: Option<String>, project: Option<String>) -> Result<(Value, String)> {
-    if settings::text(&eng.db, "transcription") == "local" { return Ok((crate::tools::whisper(eng, audio).await?, "On this PC".into())); }
+    if settings::text(&eng.db, "transcription") == "local" { free_memory(eng).await; return Ok((crate::tools::whisper(eng, audio).await?, "On this PC".into())); }
     check_cap(eng)?;
     let bytes = tokio::fs::read(audio).await?;
     let mut errs = vec![];
     for s in chain(eng, "transcription")? {
         let r = match s.p.s("kind").as_str() {
             "gemini" => gemini_transcribe(eng, &s, &bytes).await,
+            "ollama" => Err(Error::permanent("ai_request", "Ollama can't transcribe audio.").hint("Use local speech recognition in Settings, Videos.")),
             "anthropic" => Err(Error::permanent("ai_request", "Claude can't transcribe audio.").hint("Choose OpenAI, Groq or Gemini for Speech to text.")),
             k => whisper_api(eng, &s, k, bytes.clone()).await,
         };

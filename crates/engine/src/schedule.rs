@@ -52,6 +52,8 @@ pub fn place(eng: &Engine, pid: &str, at: &Value, accounts: Option<&Value>) -> R
     let accs: Vec<Value> = eng.db.all("SELECT * FROM accounts WHERE brand_id=?1", &[&b.s("id")])?.into_iter()
         .filter(|a| chosen.as_ref().map(|c| c.contains(&a.s("id"))).unwrap_or(true)).collect();
     if accs.is_empty() { return Err(Error::invalid("Approved, but this brand has no connected account to publish to. Connect one in Integrations, then schedule the video.")); }
+    let accs: Vec<Value> = accs.into_iter().filter(crate::oauth::can_post).collect();
+    if accs.is_empty() { return Err(Error::invalid("Your Meta app isn't allowed to post to this account yet. Integrations shows which permission is missing.")); }
     let when = if at == "next" {
         *free_slots(eng, &b, 1)?.first().ok_or_else(|| Error::invalid("Approved, but this brand has no free posting time. Add posting times in the brand's settings."))?
     } else if at == "now" { now() } else {
@@ -201,7 +203,12 @@ fn once_a_day(eng: &Engine, key: &str, hours: i64) -> bool {
     eng.db.set_setting(&k, &json!(now())).is_ok()
 }
 fn tick_slow(eng: &Engine) -> Result<()> {
-    for b in brands::list(eng, false)? { crate::pipeline::autopilot(eng, &b.s("id"))?; }
+    for b in brands::list(eng, false)? {
+        let id = b.s("id");
+        crate::pipeline::autopilot(eng, &id)?;
+        // Finds left unrated, for example after an update. A failed rating waits for the owner instead.
+        if eng.db.int("SELECT EXISTS(SELECT 1 FROM items WHERE brand_id=?1 AND status='new') AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind='score' AND brand_id=?1 AND state IN ('queued','waiting','running','paused','failed'))", &[&id])? > 0 { crate::pipeline::queue_scoring(eng, &id)?; }
+    }
     if once_a_day(eng, "sync", 6) { 
         crate::analytics::queue_all(eng)?;
         for p in eng.db.all("SELECT * FROM posts WHERE status='locked'", &[])? { crate::publish::queue_verify(eng, &p)?; }

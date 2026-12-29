@@ -97,6 +97,7 @@ pub async fn publish_job(cx: JobCtx) -> Result<()> {
             unsure(&eng, &post)
         }
         Err(e) => {
+            if e.code == "permissions" && post.s("platform") != "youtube" { meta::refused(&eng, &post.s("account_id"), "publish")?; }
             if e.kind != Kind::Cancelled {
                 eng.db.run("UPDATE posts SET last_error=?2,last_hint=?3,updated_at=?4 WHERE id=?1", &[&post.s("id"), &e.message, &e.hint, &now()])?;
                 // Waiting or retrying work goes back to "scheduled" so it can still be moved or cancelled.

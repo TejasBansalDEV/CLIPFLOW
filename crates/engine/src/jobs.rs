@@ -166,7 +166,11 @@ async fn execute(eng: Arc<Engine>, j: Value) {
     eng.changed(&["jobs"]);
     let run = cx.clone();
     // A panic in one job must not take the engine down.
-    let res = tokio::spawn(async move { dispatch(run).await }).await
+    let mut work = tokio::spawn(async move { dispatch(run).await });
+    // Making and rating is saved step by step, so a long wait for an answer can simply be dropped when the owner stops it.
+    let droppable = matches!(j.s("kind").as_str(), "score" | "analyse" | "produce" | "tool");
+    let halt = { let cx = cx.clone(); async move { loop { tokio::time::sleep(Duration::from_millis(500)).await; if droppable && cx.stopped() { tokio::time::sleep(Duration::from_secs(4)).await; return; } } } };
+    let res = tokio::select! { r = &mut work => r, _ = halt => { work.abort(); match work.await { Err(e) if e.is_cancelled() => Ok(Err(Error::cancelled())), r => r } } }
         .unwrap_or_else(|p| Err(Error::permanent("internal", "Something unexpected went wrong inside Clipflow.").detail(p.to_string())));
     let how = flag.load(Ordering::Relaxed);
     let stopping = eng.stopping.load(Ordering::Relaxed);

@@ -37,6 +37,11 @@ try {
   await w.until('first finds', async () => (await w.call('items.list', {})).total > 0); ok(true, 'and the first source check started');
 
   console.log('From video to calendar, by clicking');
+  const tp = await w.until('a text post from the website find', async () => (await w.call('projects.list', { status: 'review' })).rows[0], 60);
+  await go('discovery'); await p.getByRole('button', { name: /^Below 7 \(1\)/ }).waitFor(); await shot('09a-discovery');
+  await go(`studio/${tp.id}`); await lab('Headline').fill('A bakery that waits for late trains'); await p.getByLabel('Add a point').fill('She now opens at five every morning.'); await shot('09b-text-post'); await btn('Save and render').click();
+  const t2 = await w.until('edited text post', async () => { const x = await w.call('projects.get', { id: tp.id }); return x.status === 'review' && x.version === 2 && x; }, 60);
+  eq([t2.plan.headline, t2.plan.points.at(-1)], ['A bakery that waits for late trains', 'She now opens at five every morning.'], 'a text post is edited by its headline and points'); await go(`approval/${tp.id}`); await p.locator('.stage video').waitFor(); eq(await p.getByText('music rights').count(), 0, 'and asks nothing about music'); await shot('09c-text-approval'); await w.call('projects.reject', { id: tp.id });
   await w.call('brands.save', { id: b.id, autopilot: false }); const b2 = await w.call('brands.save', { name: 'Tiny Kitchens', niche: 'Small food businesses' });
   await go('studio'); await btn(/Make one yourself/, { exact: false }).click(); picked = fixture('music.mp4'); await btn('Choose a video file').click();
   await p.locator('dialog').getByText('long,').waitFor(); await lab('End, in seconds').fill('5'); await lab('Text on the video').fill('A bakery before sunrise'); await lab('Title for the post').fill('The bakery that wakes the street'); await btn('Make video').click();

@@ -5,7 +5,7 @@ pub fn defaults() -> Value {
     json!({
         "theme": "dark", "media_dir": "", "render_when": "always", "downloader": false,
         "retention_days": 14, "retention_renders": 30, "catchup_gap_min": 45, "monthly_cap": 0, "currency": "USD",
-        "transcription": "cloud", "whisper_model": "base",
+        "transcription": "cloud", "whisper_model": "base", "trends_region": "auto",
         "backup_every": "daily", "backup_dir": "", "backup_keep": 7, "backup_videos": false,
         "close_to_tray": true, "autostart": false, "desktop_notifications": true, "paused": false,
         "onboarding": {"done": false, "step": 0, "skipped": []},
@@ -46,6 +46,7 @@ pub fn update(eng: &Engine, patch: &Value) -> Result<Value> {
             "render_when" => one_of(&["always", "window_closed"])?,
             "transcription" => one_of(&["cloud", "local"])?,
             "whisper_model" => one_of(&["tiny", "base", "small"])?,
+            "trends_region" => if !v.as_str().map(|s| s == "auto" || s == "off" || s.len() == 2 && s.chars().all(|c| c.is_ascii_uppercase())).unwrap_or(false) { return Err(Error::invalid("Choose one of the listed countries.")) },
             "backup_every" => one_of(&["daily", "weekly", "off"])?,
             "retention_days" => range(0.0, 365.0, "Days to keep downloads")?,
             "retention_renders" => range(0.0, 365.0, "Days to keep old versions")?,

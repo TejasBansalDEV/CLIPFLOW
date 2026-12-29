@@ -39,7 +39,7 @@ jobs:
         run: |
           $env:CLIPFLOW_FFMPEG = "$PWD/src-tauri/bin/ffmpeg.exe"; $env:CLIPFLOW_FFPROBE = "$PWD/src-tauri/bin/ffprobe.exe"
           $env:PATH = "$PWD/src-tauri/bin;$env:PATH"
-          node --no-warnings tests/run.mjs pipeline publish data
+          node --no-warnings tests/run.mjs pipeline publish data picks
       - name: Real downloads, local speech, render memory
         if: always()
         shell: pwsh

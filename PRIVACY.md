@@ -32,6 +32,8 @@ Clipflow contacts these only for features you set up or use:
 
 - **Meta (Instagram and Facebook):** sends the videos and text you publish and reads the statistics of the accounts you connect.
 - **The AI provider you choose:** receives what a task needs, such as the sound of a clip, a few still pictures from it, its transcript, titles from your sources, and your brand's description. You use your own key, so that provider's privacy policy applies. Speech recognition can run on your PC instead.
+- **Google Trends:** the public list of rising searches for your country is read to rate finds. Nothing about you or your finds is sent. You can switch it off.
+- **AI on your PC (Ollama):** if you use it, no text, sound or picture goes to an AI company. Ollama downloads the models from its own servers.
 - **Your sources:** the websites, feeds and channels you add are visited to look for new items.
 - **GitHub and Hugging Face:** optional tools are downloaded from here if you switch them on.
 

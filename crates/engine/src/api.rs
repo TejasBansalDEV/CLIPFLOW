@@ -26,15 +26,17 @@ pub async fn call(eng: &Arc<Engine>, method: &str, p: Value) -> Result<Value> {
         "items.list" => {
             let q = format!("%{}%", p.s("q").replace(['%', '_'], ""));
             let order = match p.s("sort").as_str() { "new" => "i.discovered_at DESC", "published" => "i.published_at DESC", _ => "i.score IS NULL, i.score DESC, i.discovered_at DESC" };
-            let w = "WHERE (?1='' OR i.brand_id=?1) AND (?2='' OR instr(','||?2||',',','||i.status||',')>0) AND (i.title LIKE ?3 OR i.author LIKE ?3) AND (?4='' OR i.source_id=?4) AND (?5='' OR i.kind=?5)";
-            let (b, s, src, k) = (p.s("brand"), p.s("status"), p.s("source"), p.s("kind"));
-            let a: [&dyn rusqlite::ToSql; 5] = [&b, &s, &q, &src, &k];
+            let w = "WHERE (?1='' OR i.brand_id=?1) AND (?2='' OR instr(','||?2||',',','||i.status||',')>0) AND (i.title LIKE ?3 OR i.author LIKE ?3) AND (?4='' OR i.source_id=?4) AND (?5='' OR i.kind=?5) AND (?6='' OR (?6='picks')=(coalesce(i.score,0)>=(SELECT min_score FROM brands WHERE id=i.brand_id)))";
+            let (b, s, src, k, only) = (p.s("brand"), p.s("status"), p.s("source"), p.s("kind"), p.s("only"));
+            let a: [&dyn rusqlite::ToSql; 6] = [&b, &s, &q, &src, &k, &only];
             let mut rows = eng.db.all(&format!("SELECT i.*,b.name brand_name,b.color brand_color,b.min_score,s.name source_name FROM items i JOIN brands b ON b.id=i.brand_id LEFT JOIN sources s ON s.id=i.source_id {w} ORDER BY {order} LIMIT {} OFFSET {}", p.on("limit").unwrap_or(60).clamp(1, 200), p.n("offset").max(0)), &a)?;
-            for r in rows.iter_mut() { let b = pipeline::blocked_reason(eng, r); r["blocked"] = json!(b); }
+            for r in rows.iter_mut() { let b = pipeline::blocked_reason(eng, r); r["blocked"] = json!(b); r["as_text"] = json!(pipeline::text_only(r)); }
             Ok(json!({"rows": rows, "total": eng.db.int(&format!("SELECT count(*) FROM items i {w}"), &a)?}))
         }
         "items.add" => Ok(json!({"id": sources::add_item(eng, &p).await?})),
         "items.make" => { pipeline::start_item(eng, &id()?, 10)?; ok() }
+        "items.text" => { pipeline::start_as_text(eng, &id()?)?; ok() }
+        "items.counts" => Ok(eng.db.one("SELECT count(*) FILTER (WHERE i.status IN ('scored','failed') AND i.score>=b.min_score) picks, count(*) FILTER (WHERE i.status='new') waiting, count(*) FILTER (WHERE i.status IN ('scored','failed') AND coalesce(i.score,0)<b.min_score) below, count(*) FILTER (WHERE i.status IN ('queued','used')) used, count(*) FILTER (WHERE i.status='dismissed') dismissed FROM items i JOIN brands b ON b.id=i.brand_id WHERE (?1='' OR i.brand_id=?1)", &[&p.s("brand")])?.unwrap_or(json!({}))),
         "items.dismiss" => { pipeline::dismiss_item(eng, &id()?, p.b("back"))?; ok() }
         "items.attach" => { pipeline::attach(eng, &id()?, &p.s("path")).await?; ok() }
         "items.score" => { pipeline::queue_scoring(eng, &p.need("brand", "A brand")?)?; ok() }
@@ -118,6 +120,8 @@ pub async fn call(eng: &Arc<Engine>, method: &str, p: Value) -> Result<Value> {
         "business.save_entry" => { business::save_entry(eng, &p)?; ok() }
         "business.remove" => { business::remove(eng, &p.s("what"), &id()?)?; ok() }
 
+        "ai.local" => ai::local_status(eng).await,
+        "ai.local_use" => ai::local_use(eng, &p).await,
         "tools.get" => tools::status(eng),
         "tools.install" => { tools::queue(eng, &p.s("what"))?; ok() }
         "backup.get" => backup::status(eng),

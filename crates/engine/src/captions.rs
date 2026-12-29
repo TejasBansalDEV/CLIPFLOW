@@ -147,8 +147,97 @@ const WHITE: &str = "&H00FFFFFF";
 const YELLOW: &str = "&H0000D4FF";
 const BLACK: &str = "&H00000000";
 
+/// Sets how long a text post runs and when each point appears, from how long it takes to read.
+pub fn time_text(plan: &mut Value) {
+    let read = |s: &str| 0.55 + s.split_whitespace().count() as f64 * 0.34;
+    let mut at = (read(&plan.s("headline")) + 0.5).max(2.0);
+    let mut times = vec![];
+    for x in plan["points"].as_array().cloned().unwrap_or_default() { times.push(json!(snap(at))); at += read(x.as_str().unwrap_or("")).max(1.6); }
+    let end = snap((at + 2.6).clamp(7.0, 58.0));
+    for (k, v) in [("times", json!(times)), ("start", json!(0.0)), ("end", json!(end)), ("cuts", json!([{"s": 0.0, "e": end}])), ("thumb_at", json!(1.0)), ("thumb_text", json!("")), ("transition", json!("cut")), ("enhance", json!(false)), ("reframe", json!({"mode": "crop", "x": 0.5}))] { plan[k] = v; }
+}
+/// A text post: a headline, points that appear one after another, and the source. Everything is measured
+/// first and shrunk together if needed, so it always stays clear of the buttons apps draw over a video.
+fn text_events(plan: &Value, w: u32, h: u32, still: bool) -> (String, String) {
+    let st = &plan["style"];
+    let font = st.s("font");
+    let family = match font.as_str() { "Anton" => "Anton", "Inter" => "Inter", _ => "Montserrat ExtraBold" };
+    let caps = st.b("caps");
+    let face = ttf_parser::Face::parse(match font.as_str() { "Anton" => &include_bytes!("../assets/fonts/Anton-Regular.ttf")[..], "Inter" => &include_bytes!("../assets/fonts/Inter-Bold.ttf")[..], _ => &include_bytes!("../assets/fonts/Montserrat-ExtraBold.ttf")[..] }, 0).ok();
+    // Width of a text at size 1. The renderer's font size is the full line height of the font, not its em size.
+    let width = |s: &str| -> f64 {
+        let Some(f) = &face else { return s.chars().count() as f64 * 0.6 };
+        let tall = f.tables().os2.map(|o| (o.windows_ascender() - o.windows_descender()) as f64).filter(|x| *x > 0.0).unwrap_or(f.height() as f64);
+        s.chars().map(|c| f.glyph_index(c).and_then(|g| f.glyph_hor_advance(g)).map(|a| a as f64 / tall).unwrap_or(0.62)).sum::<f64>() * 1.015
+    };
+    let (wf, hf) = (w as f64, h as f64);
+    let (left, right) = (wf * 0.083, wf * if h > w { 0.13 } else { 0.083 });
+    let (top, bottom) = if hf / wf > 1.5 { (hf * 0.14, hf * 0.77) } else { (hf * 0.08, hf * 0.91) };
+    let up = |x: &str| if caps { clean(x).to_uppercase() } else { clean(x) };
+    let head = up(&plan.s("headline"));
+    let points: Vec<String> = plan["points"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| up(x)).collect();
+    let unit = wf / 1080.0;
+    // As few lines as fit, then the narrowest setting that keeps that number, so no word is left alone.
+    let fill = |s: &str, max: f64| -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for x in s.split_whitespace() { match out.last_mut() { Some(l) if width(l) + width(" ") + width(x) <= max => { l.push(' '); l.push_str(x); } _ => out.push(x.into()) } }
+        out
+    };
+    let set = |s: &str, size: f64, room: f64| -> Vec<String> {
+        let max = room / size;
+        let best = fill(s, max);
+        (1..12).map(|i| fill(s, max * (1.0 - i as f64 * 0.035))).take_while(|l| l.len() == best.len()).last().unwrap_or(best)
+    };
+    let indent = 44.0 * unit;
+    let mut k = if points.is_empty() { 1.6 } else { 1.35 };
+    let (hs, ps, hl, pl, gap, total) = loop {
+        let (hs, ps, gap) = (116.0 * unit * k, 64.0 * unit * k, 46.0 * unit * k);
+        let hl = set(&head, hs, wf - left - right);
+        let pl: Vec<Vec<String>> = points.iter().map(|p| set(p, ps, wf - left - right - indent)).collect();
+        let total = hl.len() as f64 * hs * 1.0 + if points.is_empty() { 0.0 } else { gap * 1.9 } + pl.iter().map(|l| l.len() as f64 * ps * 1.08).sum::<f64>() + gap * points.len().saturating_sub(1) as f64 + 110.0 * unit;
+        let fits = hl.iter().map(|l| (l, hs)).chain(pl.iter().flatten().map(|l| (l, ps))).all(|(l, s)| width(l) * s <= wf - left - right * 0.6);
+        if total <= bottom - top && fits || k < 0.42 { break (hs, ps, hl, pl, gap, total); }
+        k *= 0.95;
+    };
+    let bold = if font == "Inter" { -1 } else { 0 };
+    let styles = format!("Style: Head,{family},{:.0},{YELLOW},{YELLOW},{BLACK},&H96000000,{bold},0,0,0,100,100,0,0,1,0,{:.0},7,0,0,0,1\nStyle: Point,{family},{:.0},{YELLOW},{YELLOW},{BLACK},&H96000000,{bold},0,0,0,100,100,0,0,1,0,{:.0},7,0,0,0,1\nStyle: Src,Inter,{:.0},&H0085A9B5,&H0085A9B5,{BLACK},{BLACK},0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n", hs, 3.0 * unit, ps, 2.0 * unit, 34.0 * unit);
+    let end = t(if still { 10.0 } else { plan.f("end") });
+    let animate = !still && st.get("animate").map(|_| st.b("animate")).unwrap_or(true);
+    let line = |s: f64, sty: &str, x: f64, y: f64, text: &str| {
+        let (x, y) = (x.round() as i64, y.round() as i64);
+        let mv = if animate { format!("\\move({x},{},{x},{y},0,260)\\fad(260,0)", y + (26.0 * unit) as i64) } else { format!("\\pos({x},{y})") };
+        format!("Dialogue: 3,{},{end},{sty},,0,0,0,,{{{mv}}}{text}\n", t(if still { 0.0 } else { s }))
+    };
+    let mut y = top + ((bottom - top - total) * 0.38).max(0.0);
+    let mut o = String::new();
+    // Shown from the first frame, so the cover is never empty.
+    for l in &hl { o += &format!("Dialogue: 3,{},{end},Head,,0,0,0,,{{\\pos({:.0},{y:.0})}}{l}\n", t(0.0), left); y += hs; }
+    if !pl.is_empty() { y += gap * 0.75; o += &format!("Dialogue: 2,{},{end},Head,,0,0,0,,{{\\pos({left:.0},{y:.0})\\p1}}m 0 0 l {:.0} 0 {:.0} {:.0} 0 {:.0}{{\\p0}}\n", t(0.0), 150.0 * unit, 150.0 * unit, 9.0 * unit, 9.0 * unit); y += gap * 1.15; }
+    for (i, p) in pl.iter().enumerate() {
+        let s = plan["times"][i].as_f64().unwrap_or(0.0);
+        o += &line(s, "Point", left, y, &format!("{{\\p1}}m 0 {:.0} l {:.0} {:.0} {:.0} {:.0} 0 {:.0}{{\\p0}}", ps * 0.44, 18.0 * unit, ps * 0.44, 18.0 * unit, ps * 0.44 + 18.0 * unit, ps * 0.44 + 18.0 * unit));
+        for l in p { o += &line(s, "Point", left + indent, y, l); y += ps * 1.08; }
+        y += gap;
+    }
+    if let Some(s) = plan.os("source_line") { y += 24.0 * unit - if pl.is_empty() { -gap } else { gap * 0.4 }; o += &format!("Dialogue: 3,{},{end},Src,,0,0,0,,{{\\pos({left:.0},{y:.0})}}Source: {}\n", t(0.0), clean(&s)); }
+    (styles, o)
+}
+/// The complete post in one picture.
+pub fn text_still(plan: &Value, w: u32, h: u32) -> String { text_script(plan, w, h, true) }
+fn text_script(plan: &Value, w: u32, h: u32, still: bool) -> String {
+    let (styles, ev) = text_events(plan, w, h, still);
+    let mut s = format!("[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 2\nScaledBorderAndShadow: yes\nYCbCr Matrix: TV.709\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n{styles}Style: Bar,Inter,20,{YELLOW},{YELLOW},{BLACK},{BLACK},0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{ev}");
+    if plan["style"].b("progress_bar") && !still { s += &bar(w, h, plan.f("end")); }
+    s
+}
+fn bar(w: u32, h: u32, dur: f64) -> String {
+    let bh = (10.0 * w.min(h) as f64 / 1080.0).round() as i64;
+    format!("Dialogue: 4,{},{},Bar,,0,0,0,,{{\\an7\\pos(0,{})\\clip(0,0,0,{h})\\t(\\clip(0,0,{w},{h}))\\p1}}m 0 0 l {w} 0 {w} {bh} 0 {bh}{{\\p0}}\n", t(0.0), t(dur), h as i64 - bh)
+}
+
 /// Builds the subtitle script drawn over the video.
 pub fn ass(plan: &Value, words: &[Value], w: u32, h: u32) -> String {
+    if plan.s("kind") == "text" { return text_script(plan, w, h, false); }
     let c = cuts(plan);
     let dur = total(&c);
     let st = &plan["style"];
@@ -227,8 +316,7 @@ pub fn ass(plan: &Value, words: &[Value], w: u32, h: u32) -> String {
         }
     }
     if st.b("progress_bar") {
-        let (y, bh) = (h as i64 - px(10.0), px(10.0));
-        ev += &format!("Dialogue: 4,{},{},Bar,,0,0,0,,{{\\an7\\pos(0,{y})\\clip(0,0,0,{h})\\t(\\clip(0,0,{w},{h}))\\p1}}m 0 0 l {w} 0 {w} {bh} 0 {bh}{{\\p0}}\n", t(0.0), t(dur));
+        ev += &bar(w, h, dur);
     }
     s + &ev
 }
@@ -268,6 +356,18 @@ mod tests {
         assert_eq!((out[0].s("w"), out[1].f("s")), ("hello".into(), 0.6));
         ed[0]["text"] = json!("well hello world");
         assert_eq!(apply_edits(&ws, &ed).len(), 3);
+    }
+    #[test]
+    fn text_posts_stay_inside_the_safe_area() {
+        let long = "An unusually long sentence with many words that has to wrap over several lines here";
+        for (points, w, h) in [(vec![], 1080, 1920), (vec!["Short."; 2], 1080, 1920), (vec![long; 5], 1080, 1920), (vec![long; 5], 1080, 1080), (vec![long; 4], 720, 1280)] {
+            let mut p = json!({"kind": "text", "headline": "A headline that is about as long as a headline may ever get in this app, up to here", "points": points, "source_line": "example.com", "style": {"font": "Montserrat", "caps": true}});
+            time_text(&mut p);
+            assert!(p.f("end") >= 7.0 && p.f("end") <= 58.0);
+            let a = ass(&p, &[], w, h);
+            let low = regex::Regex::new(r"\\pos\(\d+,(\d+)\)").unwrap().captures_iter(&a).map(|c| c[1].parse::<u32>().unwrap()).max().unwrap();
+            assert!(low as f64 <= h as f64 * if h > w { 0.79 } else { 0.94 }, "{low} of {h}");
+        }
     }
     #[test]
     fn script_injection_is_removed() {

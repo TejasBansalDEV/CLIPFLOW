@@ -9,7 +9,10 @@ pub fn create(eng: &Engine, it: &Value, clip_: &Value, meta: &Value) -> Result<S
     let id = id();
     let mut flags = vec![];
     if !rights_clear(&it.s("rights")) { flags.push("rights"); }
-    if !meta.b("speech") { flags.push("music"); }
+    // Text posts are written in the owner's own words and carry no footage or music.
+    let text = meta.b("text");
+    if text { flags.clear(); }
+    if !text && !meta.b("speech") { flags.push("music"); }
     let source = json!({"title": it.s("title"), "url": it.s("url"), "author": it.s("author"), "published_at": it["published_at"], "kind": it.s("kind"), "why": clip_.s("why"), "description": it.s("description"), "angle": it.s("angle"), "meta": it["meta"], "item_id": it.s("id")});
     eng.db.run("INSERT INTO projects(id,brand_id,item_id,title,rights,rights_note,flags_json,source_json,clip_start,clip_end,meta_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12)",
         &[&id, &it.s("brand_id"), &it.os("id"), &clip(&clip_.os("title").unwrap_or(it.s("title")), 120), &it.os("rights").unwrap_or("unknown".into()), &it.s("rights_note"), &json!(flags).to_string(), &source.to_string(), &clip_.f("start"), &clip_.f("end"), &meta.to_string(), &now()])?;
@@ -144,7 +147,7 @@ pub fn edit_video(eng: &Engine, p: &Value) -> Result<()> {
         let w = captions::apply_edits(&words, l);
         if w != words { words = w; what.push("captions".into()); }
     }
-    for (k, label) in [("hook", "hook"), ("topic", "topic text"), ("thumb_text", "thumbnail text"), ("kind", "caption type"), ("transition", "transitions"), ("aspect", "shape"), ("profile", "quality profile"), ("enhance", "picture enhancement"), ("thumb_at", "thumbnail frame"), ("reframe", "framing"), ("context", "context lines")] {
+    for (k, label) in [("hook", "hook"), ("topic", "topic text"), ("thumb_text", "thumbnail text"), ("kind", "caption type"), ("transition", "transitions"), ("aspect", "shape"), ("profile", "quality profile"), ("enhance", "picture enhancement"), ("thumb_at", "thumbnail frame"), ("reframe", "framing"), ("context", "context lines"), ("headline", "headline"), ("points", "points"), ("source_line", "source line")] {
         if let Some(v) = p.get(k) { if *v != plan[k] { plan[k] = v.clone(); what.push(label.into()); } }
     }
     if let Some(s) = p.get("style").and_then(|v| v.as_object()) {
@@ -152,10 +155,19 @@ pub fn edit_video(eng: &Engine, p: &Value) -> Result<()> {
         for (k, v) in s { if plan["style"][k] != *v { plan["style"][k] = v.clone(); ch = true; } }
         if ch { what.push("caption style".into()); }
     }
-    for (k, max) in [("hook", 90), ("topic", 120), ("thumb_text", 48)] { if plan.s(k).chars().count() > max { return Err(Error::invalid(format!("Keep the {} under {max} characters.", if k == "thumb_text" { "thumbnail text" } else { k }))); } }
-    if !["speech", "topic"].contains(&plan.s("kind").as_str()) || !["full", "light"].contains(&plan.s("profile").as_str()) { return Err(Error::invalid("Choose one of the listed options.")); }
+    for (k, max) in [("hook", 90), ("topic", 120), ("thumb_text", 48), ("headline", 90), ("source_line", 60)] { if plan.s(k).chars().count() > max { return Err(Error::invalid(format!("Keep the {} under {max} characters.", if k == "thumb_text" { "thumbnail text" } else if k == "source_line" { "source" } else { k }))); } }
+    let text = cur["plan"].s("kind") == "text";
+    if text {
+        plan["kind"] = json!("text");
+        if plan.s("headline").trim().is_empty() { return Err(Error::invalid("Write a headline.")); }
+        let pts: Vec<String> = plan["points"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        if pts.len() > 5 || pts.iter().any(|x| x.chars().count() > 130) { return Err(Error::invalid("Use up to 5 points of at most 130 characters each.")); }
+        plan["points"] = json!(pts);
+        captions::time_text(&mut plan);
+    }
+    if !text && !["speech", "topic"].contains(&plan.s("kind").as_str()) || !["full", "light"].contains(&plan.s("profile").as_str()) { return Err(Error::invalid("Choose one of the listed options.")); }
     if plan.s("kind") == "topic" && plan.s("topic").trim().is_empty() { return Err(Error::invalid("Write what the reel is about.")); }
-    if let (Some(a), Some(b)) = (p.of("start"), p.of("end")) {
+    if let (Some(a), Some(b)) = (p.of("start").filter(|_| !text), p.of("end")) {
         if (a - plan.f("start")).abs() > 0.05 || (b - plan.f("end")).abs() > 0.05 {
             if a < 0.0 || b - a < 3.0 || b - a > 180.0 { return Err(Error::invalid("The clip must be between 3 and 180 seconds long.")); }
             // Bring in words that were outside the old range.
@@ -199,6 +211,7 @@ fn record(eng: &Engine, p: &Value, v: &Value, decision: &str, note: &str, actor:
     Ok(())
 }
 pub fn needs_rights(p: &Value) -> bool {
+    if p["meta"].b("text") || p["plan"].s("kind") == "text" { return false; }
     let flagged = p["flags"].as_array().map(|f| f.iter().any(|x| x == "music")).unwrap_or(false);
     (!rights_clear(&p.s("rights")) || flagged && p.s("rights") != "owned") && p["rights_confirmed_at"].is_null()
 }

@@ -21,6 +21,7 @@ pub mod secrets;
 pub mod settings;
 pub mod sources;
 pub mod tools;
+pub mod trends;
 pub mod util;
 pub mod youtube;
 

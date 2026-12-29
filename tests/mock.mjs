@@ -16,8 +16,10 @@ function answer(schema, text) {
   const p = schema.properties, has = (k) => k in p;
   if (has('items')) {
     const idx = [...text.matchAll(/^\[(\d+)\] (.*)$/gm)];
-    return { items: idx.map((m) => ({ index: +m[1], score: /recipe|weather/i.test(m[2]) ? 22 : 91 - +m[1], reason: 'A clear story with a surprising turn that fits the audience.', angle: 'Show how one odd observation became a business.', category: 'Founder story' })) };
+    return { items: idx.map((m) => ({ index: +m[1], ...rate(m[2], +m[1]), reason: 'A clear story with a surprising turn that fits the audience.', angle: 'Show how one odd observation became a business.', category: 'Founder story' })) };
   }
+  if (has('fit')) return { ...rate(/^\[0\] (.*)$/m.exec(text)?.[1] || '', 0), reason: 'Fits the brand.' };
+  if (has('headline')) return { headline: /change:/.test(text) ? 'A calmer headline' : 'The station bakery that waits for late trains', points: ['The baker opened in a station with 11 empty platforms.', 'One late train changed everything.', 'Sales rose 900% in a week.', 'Then Elon Musk bought it.'], title: 'She waits for late trains', description: 'A baker opened in a quiet station. It made 77 million dollars.', hashtags: ['bakery', 'latetrains', 'boom2031'] };
   if (has('segments')) return { segments: [{ start: speech.segments[0].start, end: speech.segments[4].end, title: 'Sold out in nineteen minutes', why: 'A complete rise-and-fall story in one breath.', score: 93 }, { start: speech.segments[5].start, end: speech.segments[9].end, title: 'Baking for late trains', why: 'The twist and the lesson.', score: 88 }] };
   if (has('subject_x')) return { subject_x: 0.72, crop_ok: true, shows: 'A person standing in front of a glowing backdrop beside a wooden table.', best_frame: 1 };
   if (has('hook')) return /no speech/i.test(text) ? { hook: '', topic: S.flags.note_seen ? 'Changed topic text' : 'One baker, one table, and a sunset worth watching', context: [], thumbnail_text: 'Golden hour' }
@@ -25,6 +27,7 @@ function answer(schema, text) {
   if (has('hashtags')) return { title: /change:/.test(text) ? 'A better title, as requested' : 'She Built a Business on Late Trains', description: 'A baker set up in an empty station and waited eleven days for a customer. One delayed train showed her what people really needed.', hashtags: ['founderstory', 'smallbusiness', 'bakery', 'startup', 'business'] };
   return {};
 }
+const rate = (t, i) => /recipe|weather/i.test(t) ? { fit: 2, story: 3, trend: 9 } : { fit: 9, story: 9 - (i % 3) * 0.1, trend: 7 };
 const jsonOf = (s) => JSON.parse(s.slice(s.indexOf('JSON Schema:') + 12).trim());
 function aiFail(res) {
   const f = flag('ai_fail');
@@ -73,7 +76,27 @@ export function start(port) {
         return send(res, 404, 'no');
       }
 
+      if (p === '/trends/trending/rss') {
+        S.geo = q.get('geo'); if (flag('trends_down')) return send(res, 500, 'no');
+        return send(res, 200, `<rss xmlns:ht="https://trends.google.com/trending/rss"><channel><item><title>late trains</title><ht:approx_traffic>20K+</ht:approx_traffic><ht:news_item><ht:news_item_title>Late trains strand thousands</ht:news_item_title></ht:news_item></item></channel></rss>`, { 'content-type': 'text/xml' });
+      }
+      if (p === '/article') return send(res, 200, `<html><head><title>x</title><script>var junk=1</script></head><body><nav><p>Menu menu menu menu menu</p></nav><article>${['A baker opened her shop in a station with 11 empty platforms, and nobody came for days on end.', 'Then one late train stopped, and its passengers bought everything she had on the table.', 'Today she bakes for late trains only, and the station has started to fill up again.'].map((x) => `<p>${x}</p>`).join('')}</article></body></html>`);
+
       // ---- AI ----
+      if (p.startsWith('/ollama/')) {
+        const r = p.slice(7), b = J(); S.models ||= [];
+        if (S.flags.ollama_off) return req.socket.destroy();
+        if (r === '/api/tags') return send(res, 200, { models: S.models.map((name) => ({ name, size: 1.32e9 })) });
+        if (r === '/api/show') return send(res, 200, { capabilities: ['completion', 'vision'] });
+        if (r === '/api/ps') return send(res, 200, { models: S.models.map((name) => ({ name })) });
+        if (r === '/api/generate') { S.unloaded = (S.unloaded || 0) + 1; return send(res, 200, {}); }
+        if (r === '/api/pull') {
+          if (/missing/.test(b.model)) { res.writeHead(200); return res.end('{"error":"pull model manifest: file does not exist"}\n'); }
+          res.writeHead(200); res.write('{"status":"pulling manifest"}\n{"status":"pulling","digest":"a","total":100,"comp'); await new Promise((x) => setTimeout(x, 900)); res.write('leted":60}\n'); await new Promise((x) => setTimeout(x, 900));
+          S.models.push(b.model); return res.end('{"status":"success"}\n');
+        }
+        if (r === '/api/chat') { S.ai.push({ via: 'ollama', model: b.model, think: b.think, room: b.options.num_ctx, images: b.messages[1].images?.length || 0, text: b.messages[1].content }); return send(res, 200, { message: { content: JSON.stringify(answer(b.format, b.messages[1].content)) }, done_reason: 'stop', prompt_eval_count: 500, eval_count: 60 }); }
+      }
       if (p === '/ai/v1/models' || p === '/claude/v1/models') {
         const key = (req.headers.authorization || '').replace('Bearer ', '') || req.headers['x-api-key'];
         if (key !== 'test-key-1234567890') return send(res, 401, { error: { message: 'Invalid API key' } });
@@ -149,8 +172,10 @@ export function start(port) {
       if (p.startsWith('/graph/')) {
         const r = p.replace(/^\/graph\/v[\d.]+\//, ''), err = (st, code, sub, message) => send(res, st, { error: { code, error_subcode: sub, message } });
         if (r === 'oauth/access_token') return send(res, 200, F().get('grant_type') === 'fb_exchange_token' ? { access_token: 'meta-user-long', expires_in: 5184000 } : { access_token: 'meta-user-short' });
+        if (r === 'debug_token') return S.flags.meta_scopes ? send(res, 200, { data: { scopes: S.flags.meta_scopes.split(',') } }) : err(400, 100, 0, 'no');
         if (!/^Bearer meta-/.test(req.headers.authorization || '')) return err(401, 190, 0, 'Invalid OAuth access token');
         if (flag('meta_190')) return err(400, 190, 460, 'Password changed');
+        if (S.flags.meta_no_insights && (/insights/.test(r) || /business_discovery/.test(q.get('fields') || ''))) return err(400, 10, 0, '(#10) Application does not have permission for this action');
         if (r === 'me/accounts') return send(res, 200, { data: [{ id: '5550001', name: 'Rise Stories Page', access_token: 'meta-page-token', followers_count: 410, picture: { data: { url: '' } }, instagram_business_account: { id: '17840001', username: 'risestories', name: 'Rise Stories', followers_count: 2630 } }] });
         if (r === '17840001' && /business_discovery/.test(q.get('fields') || '')) return send(res, 200, { business_discovery: { username: 'natgeo', media: { data: [{ id: '1', media_type: 'VIDEO', caption: 'A reel about founders\nmore', permalink: 'https://www.instagram.com/reel/AAA/', media_url: `${base}/files/music.mp4`, timestamp: '2026-12-20T10:00:00+0000' }, { id: '2', media_type: 'IMAGE', permalink: 'https://www.instagram.com/p/BBB/' }] } } });
         if (r === '17840001') return send(res, 200, { followers_count: 2630 });

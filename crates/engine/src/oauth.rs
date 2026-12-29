@@ -137,8 +137,11 @@ pub fn mark_expired(eng: &Engine, account: &str, why: &str) -> Error {
     Error::permanent("account_expired", why).hint("Open Integrations and reconnect the account. Waiting posts continue afterwards.")
 }
 
+/// Whether posts can go to this account at all, as far as is known.
+pub fn can_post(a: &Value) -> bool { a.s("platform") == "youtube" || crate::meta::allowed(a, "publish") }
 pub fn accounts(eng: &Engine) -> Result<Value> {
-    let a = eng.db.all("SELECT a.*,b.name brand_name,b.color brand_color FROM accounts a LEFT JOIN brands b ON b.id=a.brand_id ORDER BY a.platform,a.name", &[])?;
+    let mut a = eng.db.all("SELECT a.*,b.name brand_name,b.color brand_color FROM accounts a LEFT JOIN brands b ON b.id=a.brand_id ORDER BY a.platform,a.name", &[])?;
+    for x in a.iter_mut() { let (l, p) = (crate::meta::limits(x), can_post(x)); x["limits"] = json!(l); x["can_post"] = json!(p); }
     let ready = |k: &str| { let (s, i) = if k == "google" { ("app:google", "google_client_id") } else { ("app:meta", "meta_app_id") }; !settings::text(&eng.db, i).is_empty() && eng.db.int("SELECT count(*) FROM secrets WHERE id=?1", &[&s]).unwrap_or(0) > 0 };
     Ok(json!({"accounts": a, "apps": {"google": ready("google"), "meta": ready("meta"), "meta_redirect": format!("http://localhost:{META_PORT}/")}}))
 }

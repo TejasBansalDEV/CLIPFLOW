@@ -4,7 +4,7 @@ The first start guides you through everything below. You can skip any step and r
 
 ## Install
 
-1. Run `Clipflow_1.0.0_x64-setup.exe`. It installs for your Windows account only and needs no administrator rights.
+1. Run `Clipflow_1.1.0_x64-setup.exe`. It installs for your Windows account only and needs no administrator rights.
 2. Windows may say "Windows protected your PC", because the installer has no paid signing certificate. Choose **More info**, then **Run anyway**. Do this only with an installer from your own build page.
 3. To update, run a newer installer over the old one. Your data stays.
 
@@ -14,6 +14,18 @@ Clipflow uses your own key from Anthropic, OpenAI, Google Gemini or any OpenAI-c
 
 - **Anthropic can't turn speech into text.** For captions that follow speech, also connect OpenAI, Gemini or Groq, or install local speech recognition in Settings, Videos.
 - You can choose a provider and model per task, and set a monthly limit, in AI Providers.
+
+### AI on your own PC
+
+No key and no bill. Install [Ollama](https://ollama.com/download/windows), open it once, then choose a model under AI Providers, **AI on this PC**. Clipflow downloads it, uses it for rating, writing and pictures, and installs whisper.cpp for speech.
+
+| Model | Download | Free memory it wants | Result |
+|---|---|---|---|
+| Smallest | 1.3 GB | about 2 GB | Rates generously, makes factual mistakes. Check each post |
+| Balanced | 2.7 GB | about 3.5 GB | Good ratings and short posts |
+| Best writing | 3.3 GB | about 5 GB | Better, slower |
+
+Each find is rated separately, which can take from seconds to a minute or more on a slow PC. Finds older than two weeks are not rated with local AI.
 
 ## YouTube
 
@@ -33,6 +45,8 @@ You need a professional Instagram account linked to a Facebook Page. Personal ac
 1. Integrations, Instagram and Facebook, **Set up**, and follow the steps.
 2. **Keep the Meta app in development mode while you sign in.** Meta accepts a sign-in address on your own PC only in that mode.
 3. Facebook may show posts from an app in development mode only to people with a role in that app. If your reels are visible only to you, switch the app to Live after signing in. To sign in again later, switch back to development mode first.
+
+**Permissions.** `instagram_content_publish` is needed to post to Instagram and `pages_manage_posts` to post to the Facebook Page. Without `instagram_manage_insights` there are no Instagram statistics, and other people's Instagram profiles can't be used as a source. Posting still works. Integrations shows what is missing for each account.
 
 This connection was tested against a simulated Meta service, not a live account. Post one test video before you plan a month.
 

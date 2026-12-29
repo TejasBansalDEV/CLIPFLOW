@@ -276,10 +276,11 @@ pub async fn thumbnail(cx: &JobCtx, plan: &Value, media: &Path, offset: f64, key
     std::fs::create_dir_all(dir.join("fonts"))?;
     for f in std::fs::read_dir(cx.eng.fonts_dir())?.flatten() { std::fs::copy(f.path(), dir.join("fonts").join(f.file_name()))?; }
     let text = plan.s("thumb_text");
-    std::fs::write(dir.join("t.ass"), captions::thumb_ass(&text, &plan["style"].s("font"), w, h))?;
+    let post = plan.s("kind") == "text";
+    std::fs::write(dir.join("t.ass"), if post { captions::text_still(plan, w, h) } else { captions::thumb_ass(&text, &plan["style"].s("font"), w, h) })?;
     let dst = cx.eng.media_sub("thumbnails")?.join(format!("{key}.jpg"));
-    let mut vf = format!("[0:v:0]setpts=PTS-STARTPTS,{},eq=contrast=1.06:saturation=1.15,setsar=1", frame_filter(plan, &info, w, h, 1.0));
-    if !text.is_empty() { vf += ",ass=t.ass:fontsdir=fonts"; }
+    let mut vf = format!("[0:v:0]setpts=PTS-STARTPTS,{},{}setsar=1", frame_filter(plan, &info, w, h, 1.0), if post { "" } else { "eq=contrast=1.06:saturation=1.15," });
+    if post || !text.is_empty() { vf += ",ass=t.ass:fontsdir=fonts"; }
     vf += "[v]";
     let mut c = command(&cx.eng.cfg.ffmpeg);
     c.current_dir(&dir).args(["-y", "-v", "error", "-threads", "1", "-ss", &format!("{:.3}", (plan.f("thumb_at") - offset).max(0.0)), "-i"]).arg(media)
@@ -287,6 +288,25 @@ pub async fn thumbnail(cx: &JobCtx, plan: &Value, media: &Path, offset: f64, key
     let o = run(c, Some(cx), |_| {}).await?;
     let _ = std::fs::remove_dir_all(&dir);
     if !o.ok || !dst.exists() { return Err(ff_error(&o, "The thumbnail could not be made.")); }
+    Ok(dst)
+}
+
+/// The moving dark background of a text post. Small, because it is only a soft gradient that is scaled up.
+pub async fn backdrop(cx: &JobCtx, plan: &Value, key: &str) -> Result<PathBuf> {
+    let (w, h) = dims(&plan.s("aspect"), "full");
+    let (w, h) = ((w / 2) & !1, (h / 2) & !1);
+    let dst = cx.eng.media_sub("work")?.join(format!("backdrop-{key}.mkv"));
+    if dst.exists() { return Ok(dst); }
+    let tmp = dst.with_extension("part.mkv");
+    // Black over most of the frame with a deep gold glow in one corner. Drawn once, then moved slowly behind the text.
+    let (bw, bh) = ((w * 5 / 4) & !1, (h * 5 / 4) & !1);
+    let glow = "(0.95*exp(-(pow((X/W-1.0)/0.55,2)+pow((Y/H-1.02)/0.42,2)))+0.30*exp(-(pow((X/W+0.05)/0.5,2)+pow((Y/H+0.03)/0.25,2))))";
+    let g = format!("color=black:s={bw}x{bh}:r=30:d=0.04,format=gbrp,geq=r='132*{glow}':g='92*{glow}':b='6*{glow}',loop=-1:1:0,setpts=N/30/TB,trim=duration={:.3},crop={w}:{h}:x='(iw-ow)*(0.5+0.5*sin(t/5))':y='(ih-oh)*(0.5+0.5*cos(t/7))',scale=out_color_matrix=bt709,noise=c0s=3:c0f=t+u,format=yuv420p", plan.f("end") + 0.5);
+    let mut c = command(&cx.eng.cfg.ffmpeg);
+    c.args(["-y", "-v", "error", "-f", "lavfi", "-i", &g, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-threads", "1"]).arg(&tmp);
+    let o = run(c, Some(cx), |_| {}).await?;
+    if !o.ok { return Err(ff_error(&o, "The background could not be made.")); }
+    std::fs::rename(&tmp, &dst)?;
     Ok(dst)
 }
 
