@@ -43,7 +43,9 @@ pub fn queue(eng: &Engine, what: &str) -> Result<()> {
 
 pub async fn install_job(cx: JobCtx) -> Result<()> {
     match cx.job["payload"].s("what").as_str() {
-        "downloader" => { install(&cx, "yt-dlp").await?; if path(&cx.eng, "deno").is_none() { install(&cx, "deno").await?; } }
+        "downloader" => { install(&cx, "yt-dlp").await?; if path(&cx.eng, "deno").is_none() { install(&cx, "deno").await?; }
+            // Videos that were waiting for it can start now.
+            for b in crate::brands::list(&cx.eng, false)? { crate::pipeline::autopilot(&cx.eng, &b.s("id"))?; } }
         "llm" => return crate::ai::pull_job(&cx).await,
         "whisper" => {
             if path(&cx.eng, "whisper").is_none() { install(&cx, "whisper").await?; }

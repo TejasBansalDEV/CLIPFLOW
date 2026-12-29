@@ -17,9 +17,25 @@ Editing a video or its text after approval cancels the approval.
 
 Settings, Videos chooses the country for the trends.
 
+## Videos and text posts
+
+Videos always come first. With **A few** (the default), a website story is used after every three videos, or once a day when there is no video to cut. Brands, Automation can change this to none or mixed.
+
+YouTube finds need the **video downloader**, which is off until you allow it. While it is off, Overview and Content Discovery say how many videos are waiting, with a button to turn it on. Folders, attached files, direct video links and readable Instagram profiles work without it.
+
+## Music
+
+Clipflow picks a song by the mood of the story and avoids those it used lately.
+
+- **Text posts and silent clips** get a song. A clip with its own sound keeps it. A brand can also have quiet music under every clip, or none.
+- **In the file:** a track by Kevin MacLeod (incompetech.com), free to use, also commercially, if he is credited. Clipflow adds the credit under the post. YouTube and Facebook don't let apps use their own music libraries, so they get this one.
+- **On Instagram:** a song from Instagram's own library is attached. Apps get a smaller choice than you see in the Instagram app. If Instagram refuses the song, the one in the file is used.
+
+Change either song in AI Studio, Music.
+
 ## Text posts
 
-A find from a website needs no video. **Make post** turns it into yellow text on a black background with a soft gold gradient: a headline, a few points and the source. It is a short silent video, because Instagram, YouTube Shorts and Facebook then accept it directly from your PC. Lines with a number or name that isn't in the article are left out. Change the text in AI Studio.
+A find from a website needs no video. **Make post** turns it into yellow text on a black background with a soft gold gradient: a headline, a few points and the source. It is a short video with music, because Instagram, YouTube Shorts and Facebook then accept it directly from your PC. Lines with a number or name that isn't in the article are left out. Change the text in AI Studio.
 
 ## Captions
 

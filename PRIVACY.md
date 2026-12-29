@@ -34,6 +34,8 @@ Clipflow contacts these only for features you set up or use:
 - **The AI provider you choose:** receives what a task needs, such as the sound of a clip, a few still pictures from it, its transcript, titles from your sources, and your brand's description. You use your own key, so that provider's privacy policy applies. Speech recognition can run on your PC instead.
 - **Google Trends:** the public list of rising searches for your country is read to rate finds. Nothing about you or your finds is sent. You can switch it off.
 - **AI on your PC (Ollama):** if you use it, no text, sound or picture goes to an AI company. Ollama downloads the models from its own servers.
+- **Incompetech:** the list of Kevin MacLeod's free music and the chosen songs are downloaded from incompetech.com. Nothing about you or your videos is sent. You can switch music off for each brand.
+- **Instagram's music library:** a mood such as “uplifting”, or the words you search for, is sent to Meta to find a song.
 - **Your sources:** the websites, feeds and channels you add are visited to look for new items.
 - **GitHub and Hugging Face:** optional tools are downloaded from here if you switch them on.
 

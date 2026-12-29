@@ -19,11 +19,11 @@ function answer(schema, text) {
     return { items: idx.map((m) => ({ index: +m[1], ...rate(m[2], +m[1]), reason: 'A clear story with a surprising turn that fits the audience.', angle: 'Show how one odd observation became a business.', category: 'Founder story' })) };
   }
   if (has('fit')) return { ...rate(/^\[0\] (.*)$/m.exec(text)?.[1] || '', 0), reason: 'Fits the brand.' };
-  if (has('headline')) return { headline: /change:/.test(text) ? 'A calmer headline' : 'The station bakery that waits for late trains', points: ['The baker opened in a station with 11 empty platforms.', 'One late train changed everything.', 'Sales rose 900% in a week.', 'Then Elon Musk bought it.'], title: 'She waits for late trains', description: 'A baker opened in a quiet station. It made 77 million dollars.', hashtags: ['bakery', 'latetrains', 'boom2031'] };
+  if (has('headline')) return { headline: /change:/.test(text) ? 'A calmer headline' : 'The station bakery that waits for late trains', mood: 'uplifting', points: ['The baker opened in a station with 11 empty platforms.', 'One late train changed everything.', 'Sales rose 900% in a week.', 'Then Elon Musk bought it.'], title: 'She waits for late trains', description: 'A baker opened in a quiet station. It made 77 million dollars.', hashtags: ['bakery', 'latetrains', 'boom2031'] };
   if (has('segments')) return { segments: [{ start: speech.segments[0].start, end: speech.segments[4].end, title: 'Sold out in nineteen minutes', why: 'A complete rise-and-fall story in one breath.', score: 93 }, { start: speech.segments[5].start, end: speech.segments[9].end, title: 'Baking for late trains', why: 'The twist and the lesson.', score: 88 }] };
   if (has('subject_x')) return { subject_x: 0.72, crop_ok: true, shows: 'A person standing in front of a glowing backdrop beside a wooden table.', best_frame: 1 };
-  if (has('hook')) return /no speech/i.test(text) ? { hook: '', topic: S.flags.note_seen ? 'Changed topic text' : 'One baker, one table, and a sunset worth watching', context: [], thumbnail_text: 'Golden hour' }
-    : { hook: 'She opened a bakery where nobody goes', topic: 'A bakery in an empty train station', context: ['Eleven days without one customer', 'Then one late train arrived'], thumbnail_text: 'Sold out in 19 min' };
+  if (has('hook')) return /no speech/i.test(text) ? { hook: '', topic: S.flags.note_seen ? 'Changed topic text' : 'One baker, one table, and a sunset worth watching', context: [], thumbnail_text: 'Golden hour', mood: 'calm' }
+    : { hook: 'She opened a bakery where nobody goes', topic: 'A bakery in an empty train station', context: ['Eleven days without one customer', 'Then one late train arrived'], thumbnail_text: 'Sold out in 19 min', mood: 'uplifting' };
   if (has('hashtags')) return { title: /change:/.test(text) ? 'A better title, as requested' : 'She Built a Business on Late Trains', description: 'A baker set up in an empty station and waited eleven days for a customer. One delayed train showed her what people really needed.', hashtags: ['founderstory', 'smallbusiness', 'bakery', 'startup', 'business'] };
   return {};
 }
@@ -36,7 +36,7 @@ function aiFail(res) {
   send(res, st, { error: { message: st === 401 ? 'Invalid API key' : st === 429 ? 'Rate limit' : 'Server error' } });
   return true;
 }
-function send(res, st, b, h = {}) { const s = typeof b === 'string' ? b : JSON.stringify(b); res.writeHead(st, { 'content-type': typeof b === 'string' ? 'text/html' : 'application/json', ...h }); res.end(s); }
+function send(res, st, b, h = {}, raw) { const s = raw || (typeof b === 'string' ? b : JSON.stringify(b)); res.writeHead(st, { 'content-type': typeof b === 'string' ? 'text/html' : 'application/json', ...h }); res.end(s); }
 const now = () => Date.now();
 const released = (v) => { if (v.status.publishAt && Date.parse(v.status.publishAt) <= now() && !S.flags.yt_lock) { v.status.privacyStatus = 'public'; delete v.status.publishAt; } return v; };
 function file(req, res, name) {
@@ -81,6 +81,17 @@ export function start(port) {
         return send(res, 200, `<rss xmlns:ht="https://trends.google.com/trending/rss"><channel><item><title>late trains</title><ht:approx_traffic>20K+</ht:approx_traffic><ht:news_item><ht:news_item_title>Late trains strand thousands</ht:news_item_title></ht:news_item></item></channel></rss>`, { 'content-type': 'text/xml' });
       }
       if (p === '/article') return send(res, 200, `<html><head><title>x</title><script>var junk=1</script></head><body><nav><p>Menu menu menu menu menu</p></nav><article>${['A baker opened her shop in a station with 11 empty platforms, and nobody came for days on end.', 'Then one late train stopped, and its passengers bought everything she had on the table.', 'Today she bakes for late trains only, and the station has started to fill up again.'].map((x) => `<p>${x}</p>`).join('')}</article></body></html>`);
+
+      // ---- music ----
+      if (p === '/incompetech/music/royalty-free/pieces.json') {
+        if (flag('music_down')) return send(res, 503, '');
+        const t = (title, feel, genre, extra = {}) => ({ title, filename: `${title}.mp3`, length: '00:01:00', instruments: 'Synths, Bass', genre, bpm: '110', feel, url: `${base}/incompetech/music/royalty-free/mp3-royaltyfree/${encodeURIComponent(title)}.mp3`, license: 'https://creativecommons.org/licenses/by/4.0/', ...extra });
+        return send(res, 200, [t('Bright Start', 'Uplifting, Bright', '7'), t('Second Wind', 'Uplifting, Grooving', '7'), t('Third Light', 'Bright, Grooving', '16'), t('Court Drama', 'Driving, Intense', '7'), t('Silly Tuba', 'Humorous, Bouncy', '22'), t('Not Free', 'Uplifting, Bright', '7', { license: 'All rights reserved' })]);
+      }
+      if (p.startsWith('/incompetech/music/royalty-free/mp3-royaltyfree/')) {
+        S.song ||= (() => { const f = join(tmp, 'song.mp3'); execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='(0.02+0.3*gte(t,12))*sin(2*PI*440*t)':d=60:s=44100", '-b:a', '64k', f]); return f; })();
+        return send(res, 200, '', { 'content-type': 'audio/mpeg' }, readFileSync(S.song));
+      }
 
       // ---- AI ----
       if (p.startsWith('/ollama/')) {
@@ -181,6 +192,8 @@ export function start(port) {
         if (r === '17840001') return send(res, 200, { followers_count: 2630 });
         if (r === '5550001') return send(res, 200, { followers_count: 410 });
         if (r === '17840001/content_publishing_limit') return send(res, 200, { data: [{ quota_usage: S.flags.ig_full ? 50 : 1, config: { quota_total: 50 } }] });
+        if (r === 'ig_audio') { const s = q.get('search_query'); S.ig.searches = [...(S.ig.searches || []), s]; return send(res, 200, { audio: ['Trend One', 'Trend Two'].map((title, i) => ({ audio_id: `90${i}`, title: s ? `${title} ${s}` : title, display_artist: 'Meta Sound', duration_in_ms: 90000, audio_type: 'music', on_platform_audio_preview_link: 'https://www.instagram.com/reels/audio/900/' })) }); }
+        if (r === '17840001/media' && M === 'POST' && J().audio_configuration && S.flags.ig_no_song) return err(400, 100, 0, 'Invalid parameter audio_configuration');
         if (r === '17840001/media' && M === 'POST') { const id = `c${++S.ig.n}`; S.ig.containers[id] = { ...J(), got: 0, polls: 0 }; return send(res, 200, { id }); }
         if (r === '17840001/media') return send(res, 200, { data: S.flags.ig_hidden ? [] : [...S.ig.media].reverse() });
         if (r === '17840001/media_publish') {

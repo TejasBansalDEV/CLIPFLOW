@@ -12,6 +12,7 @@ pub mod error;
 pub mod jobs;
 pub mod media;
 pub mod meta;
+pub mod music;
 pub mod oauth;
 pub mod pipeline;
 pub mod projects;

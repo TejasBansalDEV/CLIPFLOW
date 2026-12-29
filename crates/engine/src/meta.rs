@@ -166,8 +166,21 @@ pub async fn quota(eng: &Engine, a: &Value) -> Result<()> {
     if let (Some(u), Some(t)) = (d.on("quota_usage"), d["config"].on("quota_total")) { if u >= t { return Err(Error::wait("quota", format!("This account used all {t} posts Instagram allows through apps in 24 hours."), 2 * 3600)); } }
     Ok(())
 }
-pub async fn ig_container(eng: &Engine, a: &Value, caption: &str, thumb_ms: i64) -> Result<String> {
-    let v = post(eng, &a.s("id"), &format!("{}/media", a.s("external_id")), &json!({"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": true, "thumb_offset": thumb_ms})).await?;
+/// Songs Instagram lets apps use: what is trending now, or the matches for a search.
+pub async fn ig_audio(eng: &Engine, a: &Value, search: &str) -> Result<Vec<Value>> {
+    let ext = a.s("external_id");
+    let mut q = vec![("audio_type", "music"), ("user_id", ext.as_str())];
+    if !search.is_empty() { q.push(("search_query", search)); }
+    let v = get(eng, &a.s("id"), "ig_audio", &q).await?;
+    let l = v["audio"].as_array().or(v["data"].as_array()).cloned().unwrap_or_default();
+    Ok(l.iter().filter(|x| x.os("audio_id").or(x.on("audio_id").map(|n| n.to_string())).is_some() && x.on("duration_in_ms").unwrap_or(60_000) >= 10_000)
+        .map(|x| json!({"audio_id": x.os("audio_id").or(x.on("audio_id").map(|n| n.to_string())), "title": x.os("title").unwrap_or("Untitled".into()), "artist": x.s("display_artist"), "length": x.n("duration_in_ms") / 1000, "link": x.os("on_platform_audio_preview_link").or(x.os("download_url"))})).collect())
+}
+/// `song` is an id from `ig_audio`. The sound in the file is then turned down as far as Instagram allows.
+pub async fn ig_container(eng: &Engine, a: &Value, caption: &str, thumb_ms: i64, song: Option<&str>) -> Result<String> {
+    let mut b = json!({"media_type": "REELS", "upload_type": "resumable", "caption": caption, "share_to_feed": true, "thumb_offset": thumb_ms});
+    if let Some(s) = song { b["audio_configuration"] = json!({"audio_id": s, "audio_volume": 100, "video_volume": 1}); }
+    let v = post(eng, &a.s("id"), &format!("{}/media", a.s("external_id")), &b).await?;
     v.os("id").ok_or_else(|| Error::retry("platform", "Instagram didn't open an upload."))
 }
 pub async fn ig_state(eng: &Engine, a: &Value, c: &str) -> Result<Value> { get(eng, &a.s("id"), c, &[("fields", "id,status,status_code,video_status")]).await }

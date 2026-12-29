@@ -292,6 +292,11 @@ pub async fn cleanup_job(cx: JobCtx) -> Result<()> {
             if pending == 0 && t < cut { gone(&f.path()); }
         }
     }
+    // Songs can be fetched again at any time.
+    for f in std::fs::read_dir(eng.media_sub("music")?)?.flatten() {
+        let old = f.metadata()?.modified()?.elapsed().map(|e| e.as_secs() > 60 * 86_400).unwrap_or(false);
+        if old && f.path().extension().map(|e| e == "mp3" || e == "part").unwrap_or(false) { gone(&f.path()); }
+    }
     let rd = settings::num(&eng.db, "retention_renders");
     if rd > 0 {
         let rows = eng.db.all("SELECT v.id,v.video_path FROM versions v JOIN projects p ON p.id=v.project_id WHERE v.video_path IS NOT NULL AND v.id<>p.current_version_id AND v.created_at<?1

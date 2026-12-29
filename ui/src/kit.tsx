@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, Info, Instagram, Facebook, Loader2, Youtube, X, XCircle, Film } from 'lucide-react';
-import { Any, PLATFORM, STATUS, cx, dialog, drop, fail, go, media, secs, toasts } from './lib';
+import { Any, PLATFORM, STATUS, ask, call, cx, dialog, drop, fail, go, media, secs, toast, toasts, useQ } from './lib';
 
 export function Btn({ kind = 'plain', icon: I, children, onClick, small, title, disabled, ...r }: Any) {
   const [busy, set] = useState(false);
@@ -68,3 +68,14 @@ export function CaptionPreview({ style, className, topic, children }: { style: A
   </div>;
 }
 export const Shortcut = ({ k }: { k: string }) => <kbd>{k}</kbd>;
+
+/** The one place that switches the downloader on. It always explains the rights first. */
+export async function turnOnDownloader() {
+  if (!(await ask({ title: 'Turn on the downloader?', body: <><p>It fetches videos from YouTube and other sites so Clipflow can cut clips from them.</p><p>YouTube's terms do not allow downloads without permission, and other people's videos are usually protected by copyright. Use it only for material you own or may use. Clipflow asks for a rights check, but that gives no legal protection.</p></>, ok: 'I understand, turn it on' }))) return;
+  await call('settings.set', { downloader: true }); await call('tools.install', { what: 'downloader' }); toast({ title: 'Installing the video downloader', body: 'Videos start by themselves when it is ready.', link: 'activity' });
+}
+/** Says why no videos are made, with the button that solves it. */
+export function VideosWaiting({ n }: { n?: number }) {
+  const { data: s } = useQ('settings.get', {}, 'settings'); if (!s || s.downloader || !n) return null;
+  return <Note tone="warn" title={n === 1 ? '1 good YouTube video is waiting' : `${n} good YouTube videos are waiting`} action={<Btn small kind="primary" onClick={turnOnDownloader}>Turn on the downloader</Btn>}>Clipflow can't cut clips from them while the video downloader is off, so it only makes text posts from websites.</Note>;
+}

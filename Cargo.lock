@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "clipflow"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "clipflow-engine",
  "serde_json",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "clipflow-dev-bridge"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "clipflow-engine",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "clipflow-engine"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "axum",

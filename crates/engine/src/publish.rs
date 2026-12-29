@@ -8,10 +8,12 @@ use std::time::Duration;
 pub fn label(p: &str) -> &str { match p { "youtube" => "YouTube", "instagram" => "Instagram", "facebook" => "Facebook", x => x } }
 
 /// The text under a post.
-pub fn caption(c: &Value, platform: &str, project: &Value) -> String {
+pub fn caption(v: &Value, platform: &str, project: &Value) -> String {
+    let c = &v["copy"];
     let tags: Vec<String> = c["hashtags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).map(|t| format!("#{t}")).collect();
     let src = &project["source"];
     let credit = match (project.s("rights").as_str(), src.os("author")) { ("owned", _) | (_, None) => String::new(), (_, Some(a)) => format!("\n\nSource: {a}{}", if platform == "youtube" && src.s("url").starts_with("http") { format!(" {}", src.s("url")) } else { String::new() }) };
+    let credit = credit + &crate::music::credit(&v["plan"]).map(|m| format!("\n\n{m}")).unwrap_or_default();
     match platform {
         "youtube" => format!("{}{credit}\n\n{}", c.s("description"), tags.iter().take(12).cloned().collect::<Vec<_>>().join(" ")).trim().chars().take(4900).collect(),
         _ => {
@@ -141,7 +143,7 @@ async fn to_youtube(cx: &JobCtx, post: &Value, pass: &Pass, file: &Path) -> Resu
     let size = std::fs::metadata(file)?.len();
     let title = clip(&copy.s("title"), 100);
     let up = Upload {
-        account: &pass.account, title: title.clone(), description: caption(copy, "youtube", &pass.project),
+        account: &pass.account, title: title.clone(), description: caption(&pass.version, "youtube", &pass.project),
         tags: copy["hashtags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect(),
         privacy: post.s("visibility"), publish_at: future(post), file,
     };
@@ -227,7 +229,7 @@ async fn to_instagram(cx: &JobCtx, post: &Value, pass: &Pass, file: &Path) -> Re
     let eng = &cx.eng;
     let id = post.s("id");
     let a = &pass.account;
-    let text = caption(&pass.version["copy"], "instagram", &pass.project);
+    let text = caption(&pass.version, "instagram", &pass.project);
     meta::quota(eng, a).await?;
     let mut c = post["session"].os("container");
     // Uploads that were never published expire after a day.
@@ -236,7 +238,17 @@ async fn to_instagram(cx: &JobCtx, post: &Value, pass: &Pass, file: &Path) -> Re
     let c = match c { Some(c) => c, None => {
         let cuts = captions::cuts(&pass.version["plan"]);
         let ms = captions::to_output(&cuts, pass.version["plan"].f("thumb_at")).unwrap_or(1.0) * 1000.0;
-        let c = meta::ig_container(eng, a, &text, ms as i64).await?;
+        let song = pass.version["plan"]["music"]["instagram"].os("audio_id").filter(|_| !post["session"].b("no_song"));
+        let c = match meta::ig_container(eng, a, &text, ms as i64, song.as_deref()).await {
+            // The song in the file is there for exactly this case.
+            Err(e) if song.is_some() && e.kind == crate::error::Kind::Permanent && ["platform", "permissions", "format"].contains(&e.code.as_str()) => {
+                cx.warn("Instagram didn't accept its own song, so the one in the video is used.", Some(&e.message));
+                set_session(eng, &id, "no_song", json!(true))?;
+                meta::ig_container(eng, a, &text, ms as i64, None).await?
+            }
+            r => r?,
+        };
+        set_session(eng, &id, "song", json!(song.is_some()))?;
         set_session(eng, &id, "container", json!(c))?;
         set_session(eng, &id, "started", json!(now()))?;
         c
@@ -249,7 +261,7 @@ async fn to_instagram(cx: &JobCtx, post: &Value, pass: &Pass, file: &Path) -> Re
         let s = meta::ig_state(eng, a, &c).await?;
         match s.s("status_code").as_str() {
             "FINISHED" => break,
-            "ERROR" | "EXPIRED" => { set_session(eng, &id, "container", Value::Null)?; return Err(Error::retry("processing", "Instagram couldn't process the video.").after(300).detail(s.s("status"))); }
+            "ERROR" | "EXPIRED" => { set_session(eng, &id, "container", Value::Null)?; if s.s("status_code") == "ERROR" && pass.version["plan"]["music"]["instagram"].is_object() { set_session(eng, &id, "no_song", json!(true))?; } return Err(Error::retry("processing", "Instagram couldn't process the video.").after(300).detail(s.s("status"))); }
             _ if i == 39 => return Err(Error::wait("processing", "Instagram is still preparing the video.", 60)),
             _ => nap(eng, 8).await,
         }
@@ -296,7 +308,7 @@ async fn to_facebook(cx: &JobCtx, post: &Value, pass: &Pass, file: &Path) -> Res
     set_session(eng, &id, "committing", json!(true))?;
     set_status(eng, &id, "publishing")?;
     let c = &pass.version["copy"];
-    match meta::fb_finish(eng, a, &vid, &c.s("title"), &caption(c, "facebook", &pass.project), at).await {
+    match meta::fb_finish(eng, a, &vid, &c.s("title"), &caption(&pass.version, "facebook", &pass.project), at).await {
         Ok(()) => fb_done(eng, post, &vid, at),
         Err(e) => Err(commit_error(eng, &id, e)?),
     }

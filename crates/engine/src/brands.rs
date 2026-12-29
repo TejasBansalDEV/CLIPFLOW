@@ -6,7 +6,7 @@ pub fn default_edit() -> Value {
         "min_s": 20, "max_s": 55, "aspect": "9:16", "reframe": "auto",
         "caption_style": "box-white", "caption_pos": "lower", "font": "Montserrat", "caps": false, "animate": true,
         "hook": true, "context_card": true, "trim_silence": true, "transition": "punch", "enhance": true,
-        "progress_bar": false, "profile": "full", "clips_per_video": 2
+        "progress_bar": false, "profile": "full", "clips_per_video": 2, "music": "auto", "text_posts": "few"
     })
 }
 pub fn edit_prefs(brand: &Value) -> Value {
@@ -33,6 +33,7 @@ pub fn list(eng: &Engine, archived: bool) -> Result<Vec<Value>> {
 }
 
 fn validate(p: &Value) -> Result<()> {
+    for (k, opts) in [("music", ["auto", "all", "off"]), ("text_posts", ["few", "mixed", "none"])] { if let Some(v) = p["edit"].os(k) { if !opts.contains(&v.as_str()) { return Err(Error::invalid("Choose one of the listed options.")); } } }
     if let Some(n) = p.get("name") { if n.as_str().map(|s| s.trim().is_empty() || s.chars().count() > 60).unwrap_or(true) { return Err(Error::invalid("Give the brand a name of up to 60 characters.")); } }
     if let Some(m) = p.os("mode") { if !["manual", "scheduled", "automatic"].contains(&m.as_str()) { return Err(Error::invalid("Choose a publishing mode.")); } }
     if let Some(t) = p.os("timezone") { t.parse::<chrono_tz::Tz>().map_err(|_| Error::invalid("Choose a valid time zone."))?; }

@@ -25,7 +25,7 @@ pub async fn call(eng: &Arc<Engine>, method: &str, p: Value) -> Result<Value> {
 
         "items.list" => {
             let q = format!("%{}%", p.s("q").replace(['%', '_'], ""));
-            let order = match p.s("sort").as_str() { "new" => "i.discovered_at DESC", "published" => "i.published_at DESC", _ => "i.score IS NULL, i.score DESC, i.discovered_at DESC" };
+            let order = match p.s("sort").as_str() { "new" => "i.discovered_at DESC", "published" => "i.published_at DESC", _ => "i.score IS NULL, (i.kind='article' AND coalesce(json_extract(i.meta_json,'$.path'),json_extract(i.meta_json,'$.media_url')) IS NULL), i.score DESC, i.discovered_at DESC" };
             let w = "WHERE (?1='' OR i.brand_id=?1) AND (?2='' OR instr(','||?2||',',','||i.status||',')>0) AND (i.title LIKE ?3 OR i.author LIKE ?3) AND (?4='' OR i.source_id=?4) AND (?5='' OR i.kind=?5) AND (?6='' OR (?6='picks')=(coalesce(i.score,0)>=(SELECT min_score FROM brands WHERE id=i.brand_id)))";
             let (b, s, src, k, only) = (p.s("brand"), p.s("status"), p.s("source"), p.s("kind"), p.s("only"));
             let a: [&dyn rusqlite::ToSql; 6] = [&b, &s, &q, &src, &k, &only];
@@ -36,7 +36,7 @@ pub async fn call(eng: &Arc<Engine>, method: &str, p: Value) -> Result<Value> {
         "items.add" => Ok(json!({"id": sources::add_item(eng, &p).await?})),
         "items.make" => { pipeline::start_item(eng, &id()?, 10)?; ok() }
         "items.text" => { pipeline::start_as_text(eng, &id()?)?; ok() }
-        "items.counts" => Ok(eng.db.one("SELECT count(*) FILTER (WHERE i.status IN ('scored','failed') AND i.score>=b.min_score) picks, count(*) FILTER (WHERE i.status='new') waiting, count(*) FILTER (WHERE i.status IN ('scored','failed') AND coalesce(i.score,0)<b.min_score) below, count(*) FILTER (WHERE i.status IN ('queued','used')) used, count(*) FILTER (WHERE i.status='dismissed') dismissed FROM items i JOIN brands b ON b.id=i.brand_id WHERE (?1='' OR i.brand_id=?1)", &[&p.s("brand")])?.unwrap_or(json!({}))),
+        "items.counts" => Ok(eng.db.one("SELECT count(*) FILTER (WHERE i.status IN ('scored','failed') AND i.score>=b.min_score) picks, count(*) FILTER (WHERE i.status='new') waiting, count(*) FILTER (WHERE i.status IN ('scored','failed') AND coalesce(i.score,0)<b.min_score) below, count(*) FILTER (WHERE i.status IN ('queued','used')) used, count(*) FILTER (WHERE i.status='dismissed') dismissed, count(*) FILTER (WHERE i.status IN ('scored','failed') AND i.score>=b.min_score AND i.kind='video' AND i.url LIKE '%youtu%' AND coalesce(json_extract(i.meta_json,'$.path'),json_extract(i.meta_json,'$.media_url')) IS NULL) youtube FROM items i JOIN brands b ON b.id=i.brand_id WHERE (?1='' OR i.brand_id=?1)", &[&p.s("brand")])?.unwrap_or(json!({}))),
         "items.dismiss" => { pipeline::dismiss_item(eng, &id()?, p.b("back"))?; ok() }
         "items.attach" => { pipeline::attach(eng, &id()?, &p.s("path")).await?; ok() }
         "items.score" => { pipeline::queue_scoring(eng, &p.need("brand", "A brand")?)?; ok() }
@@ -46,6 +46,8 @@ pub async fn call(eng: &Arc<Engine>, method: &str, p: Value) -> Result<Value> {
         "projects.manual" => Ok(json!({"id": projects::manual(eng, &p).await?})),
         "projects.edit_copy" => { projects::edit_copy(eng, &p)?; projects::detail(eng, &id()?) }
         "projects.edit_video" => { projects::edit_video(eng, &p)?; projects::detail(eng, &id()?) }
+        "projects.music" => { crate::music::change(eng, &p).await?; projects::detail(eng, &id()?) }
+        "music.search" => crate::music::search(eng, &p).await,
         "projects.restore" => { projects::restore_version(eng, &p.need("version", "A version")?)?; ok() }
         "projects.approve" => projects::approve(eng, &p, "owner"),
         "projects.reject" => { projects::reject(eng, &id()?, &p.s("note"))?; ok() }

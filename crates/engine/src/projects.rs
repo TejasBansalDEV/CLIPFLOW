@@ -69,7 +69,9 @@ pub fn clean_copy(c: &Value) -> Value {
 pub fn content_hash(v: &Value) -> Option<String> {
     let vh = v.os("video_hash")?;
     let c = &v["copy"];
-    Some(sha(json!([vh, c.s("title"), c.s("description"), c["hashtags"]]).to_string().as_bytes()))
+    let mut l = json!([vh, c.s("title"), c.s("description"), c["hashtags"]]);
+    if let Some(s) = v["plan"]["music"]["instagram"].os("audio_id") { l.as_array_mut().unwrap().push(json!(s)); }
+    Some(sha(l.to_string().as_bytes()))
 }
 pub fn rehash(eng: &Engine, vid: &str) -> Result<()> {
     let v = eng.db.one("SELECT * FROM versions WHERE id=?1", &[&vid])?.ok_or_else(|| Error::not_found("version"))?;
@@ -130,6 +132,21 @@ pub fn edit_copy(eng: &Engine, p: &Value) -> Result<()> {
     unapprove(eng, &pr)?;
     add_version(eng, &id, &format!("Edited {}", what.join(", ")), "owner", &cur["plan"], &cur["captions"], &copy, &cur["ai"], Some(&cur))?;
     if ["approved", "scheduled", "rejected"].contains(&pr.s("status").as_str()) { set_status(eng, &id, "review")?; }
+    Ok(())
+}
+
+/// Saves another choice of music. `render` is false if only the song on Instagram changes.
+pub fn edit_music(eng: &Engine, pr: &Value, cur: &Value, music: Value, render: bool) -> Result<()> {
+    let id = pr.s("id");
+    no_live_posts(eng, &id)?;
+    if pr.s("status") == "processing" { return Err(Error::invalid("This video is still being made.")); }
+    let mut plan = cur["plan"].clone();
+    if plan["music"] == music { return Ok(()); }
+    plan["music"] = music;
+    unapprove(eng, pr)?;
+    add_version(eng, &id, if render { "Changed the music" } else { "Changed the song on Instagram" }, "owner", &plan, &cur["captions"], &cur["copy"], &cur["ai"], (!render).then_some(cur))?;
+    if render { set_status(eng, &id, "processing")?; queue_render(eng, &id)?; }
+    else if ["approved", "scheduled", "rejected"].contains(&pr.s("status").as_str()) { set_status(eng, &id, "review")?; }
     Ok(())
 }
 
@@ -376,7 +393,7 @@ pub fn export(eng: &Engine, id: &str, dir: &str) -> Result<String> {
     if let Some(t) = v.os("thumb_path") { let _ = std::fs::copy(t, out.join(format!("{name}.jpg"))); }
     if let Some(t) = v.os("srt_path") { if std::fs::metadata(&t).map(|m| m.len() > 0).unwrap_or(false) { let _ = std::fs::copy(t, out.join(format!("{name}.srt"))); } }
     let c = &v["copy"];
-    std::fs::write(out.join(format!("{name}.txt")), format!("{}\n\n{}\n", c.s("title"), crate::publish::caption(c, "instagram", &p)))?;
+    std::fs::write(out.join(format!("{name}.txt")), format!("{}\n\n{}\n", c.s("title"), crate::publish::caption(&v, "instagram", &p)))?;
     Ok(out.join(format!("{name}.mp4")).to_string_lossy().into())
 }
 /// Makes a video from a file or item without any AI: the owner picks the part and writes the text.

@@ -167,7 +167,7 @@ fn pieces(plan: &Value) -> Vec<Piece> {
 pub struct Rendered { pub path: PathBuf, pub duration: f64, pub width: u32, pub height: u32, pub tier: String }
 
 /// Renders a version. Finished pieces are kept, so an interrupted render continues where it stopped.
-pub async fn render(cx: &JobCtx, plan: &Value, words: &[Value], media: &Path, offset: f64, key: &str) -> Result<Rendered> {
+pub async fn render(cx: &JobCtx, plan: &Value, words: &[Value], media: &Path, offset: f64, key: &str, song: Option<&Path>) -> Result<Rendered> {
     let eng = &cx.eng;
     let light = plan.s("profile") == "light";
     let (w, h) = dims(&plan.s("aspect"), &plan.s("profile"));
@@ -231,7 +231,15 @@ pub async fn render(cx: &JobCtx, plan: &Value, words: &[Value], media: &Path, of
     // Sound is processed in one pass so loudness is even across cuts.
     let mut c = command(&eng.cfg.ffmpeg);
     c.current_dir(&dir).args(["-y", "-v", "error"]);
-    if info.audio {
+    let m = &plan["music"];
+    let under = m.s("mode") == "under" && info.audio;
+    // Song input: repeated if it is short, starting where it comes alive, with soft ends.
+    let bed = |i: usize, lufs: i32| format!("[{i}:a:0]atrim=0:{total:.4},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000,afade=t=in:d=0.4,afade=t=out:st={:.3}:d=1.2", (total - 1.2).max(0.0));
+    let song_in = |c: &mut Command, s: &Path| { c.args(["-stream_loop", "-1", "-ss", &format!("{:.2}", m.f("from")), "-t", &format!("{:.2}", total + 1.0), "-i"]).arg(s); };
+    if let Some(s) = song.filter(|_| !under) {
+        song_in(&mut c, s);
+        c.args(["-filter_complex", &format!("{},apad=whole_dur={total:.4}[a]", bed(0, -15)), "-map", "[a]", "-t", &format!("{total:.4}")]);
+    } else if info.audio {
         let cs = captions::cuts(plan);
         let base = (cs.iter().map(|c| c.0).fold(f64::MAX, f64::min) - offset).max(0.0);
         let end = cs.iter().map(|c| c.1).fold(0.0, f64::max) - offset;
@@ -242,7 +250,9 @@ pub async fn render(cx: &JobCtx, plan: &Value, words: &[Value], media: &Path, of
             let (s, d) = (a - offset - base, b - a);
             f += &format!("[s{i}]atrim={s:.4}:{:.4},asetpts=PTS-STARTPTS,apad=whole_dur={d:.4},atrim=0:{d:.4},afade=t=in:d=0.012,afade=t=out:st={:.4}:d=0.012[a{i}];", s + d, (d - 0.012).max(0.0));
         }
-        f += &format!("{}concat=n={n}:v=0:a=1,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]", (0..n).map(|i| format!("[a{i}]")).collect::<String>());
+        f += &format!("{}concat=n={n}:v=0:a=1,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[v]", (0..n).map(|i| format!("[a{i}]")).collect::<String>());
+        // A quiet song under the voice, well below it so every word stays clear.
+        f += &match song { Some(s) => { song_in(&mut c, s); format!(";{}[m];[v][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.9:level=0[a]", bed(1, -32)) } None => ";[v]anull[a]".into() };
         c.args(["-filter_complex", &f, "-map", "[a]"]);
     } else {
         c.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", &format!("{total:.4}")]);
@@ -266,6 +276,33 @@ pub async fn render(cx: &JobCtx, plan: &Value, words: &[Value], media: &Path, of
     if std::fs::rename(dir.join("out.mp4"), &dst).is_err() { std::fs::copy(dir.join("out.mp4"), &dst)?; }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(Rendered { path: dst, duration: out.duration, width: w, height: h, tier: TIERS[tier].name.into() })
+}
+
+/// Seconds into a song at which it has reached its normal loudness. Many tracks open with a long quiet build-up.
+pub async fn lively_from(cx: &JobCtx, f: &Path) -> Result<f64> {
+    let mut c = command(&cx.eng.cfg.ffmpeg);
+    c.args(["-v", "error", "-t", "100", "-i"]).arg(f).args(["-af", "aresample=16000,aformat=channel_layouts=mono,asetnsamples=16000,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-", "-f", "null", "-"]);
+    let o = run(c, Some(cx), |_| {}).await?;
+    let v: Vec<f64> = o.stdout.lines().filter_map(|l| l.strip_prefix("lavfi.astats.Overall.RMS_level=")).map(|x| x.trim().parse::<f64>().ok().filter(|x| x.is_finite()).unwrap_or(-90.0)).collect();
+    Ok(lively(&v))
+}
+fn lively(v: &[f64]) -> f64 {
+    if v.len() < 20 { return 0.0; }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let usual = s[s.len() * 6 / 10];
+    let i = (0..v.len() - 3).find(|i| v[*i..i + 3].iter().all(|x| *x >= usual - 4.0)).unwrap_or(0);
+    // The start of the song is fine if it isn't held back for long.
+    if i < 3 { 0.0 } else { i as f64 }
+}
+/// True if the range has sound worth keeping. Many clips carry an empty sound track.
+pub async fn audible(cx: &JobCtx, f: &Path, start: f64, dur: f64) -> Result<bool> {
+    if !probe(&cx.eng, f).await?.audio { return Ok(false); }
+    let mut c = command(&cx.eng.cfg.ffmpeg);
+    c.args(["-v", "info", "-nostats", "-ss", &format!("{start:.3}"), "-t", &format!("{dur:.3}"), "-i"]).arg(f).args(["-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"]);
+    let o = run(c, Some(cx), |_| {}).await?;
+    let max = o.stderr.split("max_volume:").nth(1).and_then(|x| x.split_whitespace().next()).and_then(|x| x.parse::<f64>().ok());
+    Ok(max.map(|m| m > -45.0).unwrap_or(o.ok))
 }
 
 /// A still from the clip with the title over it.
@@ -315,6 +352,11 @@ pub fn info_json(i: &Info) -> Value { json!({"duration": i.duration, "width": i.
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn songs_start_where_they_come_alive() {
+        let slow: Vec<f64> = (0..60).map(|i| if i < 15 { -45.0 } else { -18.0 }).collect();
+        assert_eq!((lively(&slow), lively(&[-18.0; 60]), lively(&[-18.0; 5])), (15.0, 0.0, 0.0));
+    }
     #[test]
     fn low_memory_never_lowers_quality() {
         assert_eq!(tier_for(8000, false), Some(0));

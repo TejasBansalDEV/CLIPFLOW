@@ -1,5 +1,5 @@
 //! Turns discovered items into finished videos: score, fetch, transcribe, pick moments, plan, write, render.
-use crate::{ai::{self, Ask}, brands, captions, engine::{Ctx, Engine}, error::{Error, Kind, Result}, jobs::{self, JobCtx, NewJob}, media, projects, settings, sources, tools, trends, util::*};
+use crate::{ai::{self, Ask}, brands, captions, engine::{Ctx, Engine}, error::{Error, Kind, Result}, jobs::{self, JobCtx, NewJob}, media, music, projects, settings, sources, tools, trends, util::*};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -49,7 +49,7 @@ pub async fn score_job(cx: JobCtx) -> Result<()> {
             // Posts being made come first. Both at once would be too much for the memory.
             while eng.db.int("SELECT count(*) FROM jobs WHERE state='running' AND kind IN ('analyse','produce','render')", &[])? > 0 { cx.check()?; tokio::time::sleep(std::time::Duration::from_secs(2)).await; }
         }
-        let items = eng.db.all("SELECT * FROM items WHERE brand_id=?1 AND status='new' ORDER BY coalesce(published_at,discovered_at) DESC LIMIT ?2", &[&bid, &batch])?;
+        let items = eng.db.all("SELECT * FROM items WHERE brand_id=?1 AND status='new' ORDER BY kind='article', coalesce(published_at,discovered_at) DESC LIMIT ?2", &[&bid, &batch])?;
         if items.is_empty() { break; }
         let sig = trends::signals(eng, &bid, &items, &trends)?;
         let list = items.iter().zip(&sig).enumerate().map(|(i, (x, s))| format!("[{i}] {} ({}) by {}\nSignals: {}\n{}", x.s("title"), x.s("kind"), x.os("author").unwrap_or("unknown".into()), s.evidence.join("; "), clip(&x.s("description"), 300))).collect::<Vec<_>>().join("\n\n");
@@ -110,16 +110,41 @@ pub fn blocked_reason(eng: &Engine, it: &Value) -> Option<String> {
 pub fn autopilot(eng: &Engine, brand: &str) -> Result<()> {
     let b = brands::get(eng, brand)?;
     if !b.b("autopilot") || b.b("archived") { return Ok(()); }
-    let started = eng.db.int("SELECT count(*) FROM jobs WHERE kind='analyse' AND brand_id=?1 AND created_at>?2 AND state<>'cancelled'", &[&brand, &(now() - 86_400_000)])?;
-    let mut left = b.n("daily_production") - started;
+    // Failed attempts don't use up the day, but there is an end to trying.
+    let c = eng.db.one("SELECT count(*) FILTER (WHERE state NOT IN ('failed','dismissed')) ok, count(*) n FROM jobs WHERE kind='analyse' AND brand_id=?1 AND created_at>?2 AND state<>'cancelled'", &[&brand, &(now() - 86_400_000)])?.unwrap_or(Value::Null);
+    let day = b.n("daily_production");
+    let left = (day - c.n("ok")).min(day * 3 - c.n("n"));
     if left <= 0 { return Ok(()); }
-    for it in eng.db.all("SELECT * FROM items WHERE brand_id=?1 AND status='scored' AND score>=?2 ORDER BY score DESC, published_at DESC LIMIT 60", &[&brand, &b.n("min_score")])? {
-        if left <= 0 { break; }
-        if blocked_reason(eng, &it).is_some() { continue; }
+    // What was made lately, newest first: true for a text post.
+    let mut made: Vec<(bool, i64)> = eng.db.all("SELECT i.kind,i.url,i.meta_json,j.created_at FROM jobs j JOIN items i ON i.id=j.item_id WHERE j.kind='analyse' AND j.brand_id=?1 AND j.state NOT IN ('cancelled','failed','dismissed') ORDER BY j.created_at DESC LIMIT 12", &[&brand])?.iter().map(|i| (text_only(i), i.n("created_at"))).collect();
+    let (mut texts, mut videos) = (vec![], vec![]);
+    for it in eng.db.all("SELECT * FROM items WHERE brand_id=?1 AND status='scored' AND score>=?2 ORDER BY score DESC, published_at DESC LIMIT 300", &[&brand, &b.n("min_score")])? {
+        if blocked_reason(eng, &it).is_none() { if text_only(&it) { texts.push(it) } else { videos.push(it) } }
+    }
+    let how = b["edit"].s("text_posts");
+    let (mut texts, mut videos) = (texts.into_iter().peekable(), videos.into_iter().peekable());
+    for _ in 0..left {
+        let text = match (texts.peek(), videos.peek()) {
+            (None, None) => break,
+            (None, _) => false,
+            (Some(t), v) => text_turn(&how, t.n("score"), v.map(|v| v.n("score")), &made, now()),
+        };
+        let Some(it) = (if text { texts.next() } else { videos.next() }) else { break };
         start_item(eng, &it.s("id"), 0)?;
-        left -= 1;
+        made.insert(0, (text, now()));
     }
     Ok(())
+}
+/// Whether a website story goes next, instead of the best video (if there is one).
+fn text_turn(how: &str, text: i64, video: Option<i64>, made: &[(bool, i64)], now: i64) -> bool {
+    match (how, video) {
+        ("none", _) => false,
+        ("mixed", v) => v.map(|v| text > v).unwrap_or(true),
+        // One text post after every three videos.
+        (_, Some(_)) => made.len() >= 3 && made[..3].iter().all(|m| !m.0),
+        // Nothing to cut today: one text post a day keeps the page alive.
+        (_, None) => !made.iter().any(|m| m.0 && m.1 > now - 86_400_000),
+    }
 }
 /// Uses the item's text instead of its video.
 pub fn start_as_text(eng: &Engine, id: &str) -> Result<String> {
@@ -452,8 +477,8 @@ async fn produce_text(cx: &JobCtx, p: &Value, b: &Value) -> Result<()> {
             let room = if ai::on_this_pc(eng, "script") { 4500 } else { 9000 };
             let a = ai::ask(eng, Ask {
                 task: "script", system: writer(b),
-                user: format!("Write a text post about this story. It is shown as large text on a dark background, without sound, so it must be understood by reading alone.\n- headline: what happened, in one strong and true line of at most 10 words.\n- points: 2 to 4 short sentences of at most 14 words that tell the story in order. Each adds something new. Don't repeat the headline.\n- Use plain words of your own. Don't copy sentences from the article. Every name, number, place and claim must be in the material. If you are not sure who did what, leave it out.\n- Keep words such as “accused”, “alleged” and “may”. An accusation is not a fact.\n- Capitalise only names and the first word.\nWrite in the language of the article.\n\n<material>\nTitle: {}\nPublished by: {site}\nAngle: {}\n\n{}\n</material>{ask_note}", src.s("title"), src.s("angle"), story.chars().take(room).collect::<String>()),
-                schema: obj(json!({"headline": txt("At most 10 words"), "points": arr(txt("One sentence of at most 14 words")), "title": txt("Title for the post, at most 70 characters, no hashtags"), "description": txt("Two or three factual sentences. No hashtags, no links."), "hashtags": arr(txt("One hashtag without the # sign. Give 5 to 10, specific first."))})),
+                user: format!("Write a text post about this story. It is shown as large text on a dark background with music, so it must be understood by reading alone.\n- headline: what happened, in one strong and true line of at most 10 words.\n- points: 2 to 4 short sentences of at most 14 words that tell the story in order. Each adds something new. Don't repeat the headline.\n- Use plain words of your own. Don't copy sentences from the article. Every name, number, place and claim must be in the material. If you are not sure who did what, leave it out.\n- Keep words such as “accused”, “alleged” and “may”. An accusation is not a fact.\n- Capitalise only names and the first word.\nWrite in the language of the article.\n\n<material>\nTitle: {}\nPublished by: {site}\nAngle: {}\n\n{}\n</material>{ask_note}", src.s("title"), src.s("angle"), story.chars().take(room).collect::<String>()),
+                schema: obj(json!({"headline": txt("At most 10 words"), "points": arr(txt("One sentence of at most 14 words")), "mood": txt(music::ASK), "title": txt("Title for the post, at most 70 characters, no hashtags"), "description": txt("Two or three factual sentences. No hashtags, no links."), "hashtags": arr(txt("One hashtag without the # sign. Give 5 to 10, specific first."))})),
                 images: vec![], brand: p.os("brand_id"), project: Some(pid.clone()),
             }).await?;
             let by = format!("{} · {}", a.provider, a.model);
@@ -488,9 +513,10 @@ async fn produce_text(cx: &JobCtx, p: &Value, b: &Value) -> Result<()> {
             // Half sentences look broken, so a long line is only cut if there is nothing else to show.
             if points.is_empty() { points.extend(long.first().map(|x| clip(x, 130))); }
             let ed = &b["edit"];
-            let mut plan = json!({"kind": "text", "headline": headline, "points": points, "source_line": site, "aspect": ed.s("aspect"), "profile": ed.s("profile"),
+            let mut plan = json!({"kind": "text", "headline": headline, "points": points, "source_line": site, "mood": v.s("mood"), "aspect": ed.s("aspect"), "profile": ed.s("profile"),
                 "style": {"font": ed.s("font"), "caps": ed.b("caps"), "animate": ed.b("animate"), "progress_bar": ed.b("progress_bar")}});
             captions::time_text(&mut plan);
+            if prev["plan"]["music"].b("off") { plan["music"] = prev["plan"]["music"].clone(); }
             let change = if !note.is_empty() { format!("Changed as requested: {}", clip(&note, 120)) } else if prev.is_null() { "First version".into() } else { "Made again by AI".into() };
             let v = projects::add_version(eng, &pid, &change, "ai", &plan, &json!([]), &copy, &json!(used), None)?;
             cx.save("version", &json!(v))?;
@@ -569,7 +595,7 @@ pub async fn produce_job(cx: JobCtx) -> Result<()> {
         let a = ai::ask(eng, Ask {
             task: "script", system: persona(&b), user,
             schema: obj(json!({"hook": txt("Opening text, at most 9 words. Empty if there is no speech."), "topic": txt("What the reel is about, at most 14 words"),
-                "context": arr(txt("A short factual context line of at most 11 words. Zero to three lines. Only facts from the material.")), "thumbnail_text": txt("At most 5 words")})),
+                "context": arr(txt("A short factual context line of at most 11 words. Zero to three lines. Only facts from the material.")), "thumbnail_text": txt("At most 5 words"), "mood": txt(music::ASK)})),
             images: vec![], brand: p.os("brand_id"), project: Some(pid.clone()),
         }).await?;
         script = a.value;
@@ -605,7 +631,8 @@ pub async fn produce_job(cx: JobCtx) -> Result<()> {
         None => {
             cx.stage("plan", "Planning the edit")?;
             let info = media::probe(eng, &src.as_ref().unwrap().path).await?;
-            let plan = build_plan(&ed, &json!({"speech": speech, "words": words, "start": start, "end": end}), &script, &look, &info);
+            let mut plan = build_plan(&ed, &json!({"speech": speech, "words": words, "start": start, "end": end}), &script, &look, &info);
+            if prev["plan"]["music"].b("off") { plan["music"] = prev["plan"]["music"].clone(); }
             meta["shows"] = json!(look.s("shows"));
             eng.db.run("UPDATE projects SET meta_json=?2,title=?3 WHERE id=?1", &[&pid, &meta.to_string(), &copy.s("title")])?;
             let change = if !note.is_empty() { format!("Changed as requested: {}", clip(&note, 120)) } else if prev.is_null() { "First version".into() } else { "Made again by AI".into() };
@@ -641,7 +668,7 @@ pub fn build_plan(ed: &Value, clip_: &Value, script: &Value, look: &Value, info:
         "kind": if speech { "speech" } else { "topic" },
         "cuts": cuts.iter().map(|(a, b)| json!({"s": a, "e": b})).collect::<Vec<_>>(),
         "start": start, "end": end,
-        "aspect": ed.s("aspect"), "reframe": mode, "profile": ed.s("profile"), "transition": ed.s("transition"), "enhance": ed.b("enhance"),
+        "aspect": ed.s("aspect"), "reframe": mode, "profile": ed.s("profile"), "transition": ed.s("transition"), "mood": script.s("mood"), "enhance": ed.b("enhance"),
         "hook": clip(&script.s("hook"), 90), "topic": clip(&script.os("topic").unwrap_or(script.s("hook")), 120), "context": context,
         "thumb_at": look.of("thumb_at").unwrap_or(start + (end - start) * 0.3), "thumb_text": clip(&script.s("thumbnail_text"), 48),
         "style": {"caption_style": ed.s("caption_style"), "caption_pos": ed.s("caption_pos"), "font": ed.s("font"), "caps": ed.b("caps"), "animate": ed.b("animate"), "hook": ed.b("hook"), "context_card": ed.b("context_card"), "progress_bar": ed.b("progress_bar")},
@@ -666,7 +693,7 @@ pub async fn render_job(cx: JobCtx) -> Result<()> {
 async fn finish_render(cx: &JobCtx, pid: &str, vid: &str) -> Result<()> {
     let eng = &cx.eng;
     let p = projects::get(eng, pid)?;
-    let v = eng.db.one("SELECT * FROM versions WHERE id=?1", &[&vid])?.ok_or_else(|| Error::not_found("version"))?;
+    let mut v = eng.db.one("SELECT * FROM versions WHERE id=?1", &[&vid])?.ok_or_else(|| Error::not_found("version"))?;
     let mut media_path = p.os("media_path").map(PathBuf::from).filter(|p| p.exists());
     if v["plan"].s("kind") == "text" {
         cx.stage("plan", "Preparing the background")?;
@@ -681,8 +708,12 @@ async fn finish_render(cx: &JobCtx, pid: &str, vid: &str) -> Result<()> {
     let media_path = media_path.unwrap();
     let words = v["captions"].as_array().cloned().unwrap_or_default();
     ai::free_memory(eng).await;
+    cx.stage("music", "Choosing the music")?;
+    let sound = v["plan"].s("kind") != "text" && media::audible(cx, &media_path, (v["plan"].f("start") - p.f("media_offset")).max(0.0), v["plan"].f("end") - v["plan"].f("start")).await?;
+    let (song, song_file) = music::prepare(cx, &p, &v["plan"], sound).await?;
+    if song != v["plan"]["music"] { v["plan"]["music"] = song; eng.db.run("UPDATE versions SET plan_json=?2 WHERE id=?1", &[&vid, &v["plan"].to_string()])?; }
     cx.stage("render", if v["plan"].s("profile") == "light" { "Rendering the video (light profile)" } else { "Rendering the video in full quality" })?;
-    let r = media::render(cx, &v["plan"], &words, &media_path, p.f("media_offset"), vid).await?;
+    let r = media::render(cx, &v["plan"], &words, &media_path, p.f("media_offset"), vid, song_file.as_deref()).await?;
     cx.stage("thumbnail", "Making the thumbnail")?;
     let thumb = media::thumbnail(cx, &v["plan"], &media_path, p.f("media_offset"), vid).await?;
     let srt = eng.media_sub("captions")?.join(format!("{vid}.srt"));
@@ -748,6 +779,14 @@ pub async fn attach(eng: &Engine, id: &str, path: &str) -> Result<()> {
 mod tests {
     use super::*;
     fn ws() -> Vec<Value> { (0..100).map(|i| json!({"w": if i % 10 == 9 { "end." } else { "word" }, "s": i as f64, "e": i as f64 + 0.8})).collect() }
+    #[test]
+    fn videos_come_before_text_posts() {
+        let (v, t) = ((false, 1000), (true, 1000));
+        assert!(!text_turn("few", 99, Some(70), &[], 2000) && !text_turn("few", 99, Some(70), &[t, t, t], 2000) && !text_turn("few", 99, Some(70), &[v, v, t], 2000));
+        assert!(text_turn("few", 70, Some(99), &[v, v, v, t], 2000));
+        assert!(text_turn("few", 70, None, &[v], 2000) && !text_turn("few", 70, None, &[v, t], 2000) && text_turn("few", 70, None, &[t], 90_000_000));
+        assert!(text_turn("mixed", 90, Some(80), &[], 0) && !text_turn("mixed", 80, Some(80), &[], 0) && !text_turn("none", 99, None, &[], 0));
+    }
     #[test]
     fn ranges_end_on_sentences() {
         let (a, b) = snap_range(&ws(), 10.3, 37.0, 20.0, 50.0).unwrap();

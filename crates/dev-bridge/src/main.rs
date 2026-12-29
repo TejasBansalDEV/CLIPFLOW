@@ -14,7 +14,7 @@ async fn main() {
     let endpoints = if mock.is_empty() { Endpoints::default() } else {
         Endpoints {
             google_auth: format!("{mock}/google/auth"), google_token: format!("{mock}/google/token"), youtube: format!("{mock}/yt"), youtube_analytics: format!("{mock}/yta"), youtube_web: format!("{mock}/ytweb"),
-            facebook_dialog: format!("{mock}/fb"), graph: format!("{mock}/graph"), rupload: format!("{mock}/rupload"), github_api: format!("{mock}/github"), huggingface: format!("{mock}/hf"), trends: format!("{mock}/trends"), ollama: format!("{mock}/ollama"),
+            facebook_dialog: format!("{mock}/fb"), graph: format!("{mock}/graph"), rupload: format!("{mock}/rupload"), github_api: format!("{mock}/github"), huggingface: format!("{mock}/hf"), trends: format!("{mock}/trends"), ollama: format!("{mock}/ollama"), music: format!("{mock}/incompetech"),
         }
     };
     let eng = Engine::open(Config {

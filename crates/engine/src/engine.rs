@@ -23,6 +23,7 @@ pub struct Endpoints {
     pub huggingface: String,
     pub trends: String,
     pub ollama: String,
+    pub music: String,
 }
 impl Default for Endpoints {
     fn default() -> Self {
@@ -39,6 +40,7 @@ impl Default for Endpoints {
             huggingface: "https://huggingface.co".into(),
             trends: "https://trends.google.com".into(),
             ollama: "http://localhost:11434".into(),
+            music: "https://incompetech.com".into(),
         }
     }
 }

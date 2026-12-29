@@ -49,7 +49,7 @@ pub fn dedupe_key(u: &str) -> String {
 }
 /// Catches the same story re-uploaded under another link.
 pub fn fingerprint(title: &str, url: &str) -> String {
-    let words: Vec<String> = title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(String::from).collect();
+    let words: Vec<String> = title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1 || w.chars().all(|c| c.is_ascii_digit()) && !w.is_empty()).map(String::from).collect();
     if words.len() < 4 { return sha(dedupe_key(url).as_bytes()); }
     sha(words.join(" ").as_bytes())
 }
@@ -458,6 +458,7 @@ mod tests {
     use super::*;
     #[test]
     fn same_video_same_key() {
+        assert_ne!(fingerprint("Founder story of the week 1", "a"), fingerprint("Founder story of the week 2", "b"));
         for u in ["https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=4", "https://youtu.be/dQw4w9WgXcQ?si=x", "https://m.youtube.com/shorts/dQw4w9WgXcQ", "https://www.youtube.com/embed/dQw4w9WgXcQ"] {
             assert_eq!(dedupe_key(u), "yt:dQw4w9WgXcQ");
         }

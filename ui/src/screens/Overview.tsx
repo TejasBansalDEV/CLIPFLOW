@@ -1,11 +1,12 @@
 import { ArrowRight, CalendarDays, CheckCheck, Circle, CheckCircle2, X } from 'lucide-react';
 import { Any, call, go, useBrand, useBrands, useQ, when, plural } from '../lib';
-import { BrandTag, Btn, Empty, Head, Panel, PIcon, Skel, Status, Thumb } from '../kit';
+import { BrandTag, Btn, Empty, Head, Panel, PIcon, Note, Skel, Status, Thumb, VideosWaiting } from '../kit';
 
 export default function Overview() {
   const brand = useBrand(), brands = useBrands();
   const { data: o } = useQ('overview.get', { brand }, 'projects posts jobs items');
   const { data: ai } = useQ('ai.get', {}, 'providers'), { data: ac } = useQ('accounts.get', {}, 'accounts'), { data: st } = useQ('settings.get', {}, 'settings'), { data: src } = useQ<Any[]>('sources.list', {}, 'sources');
+  const { data: n } = useQ('items.counts', { brand }, 'items brands');
   if (!o || !brands || !ai || !ac || !src) return <div className="page"><Head title="Overview" /><Skel n={4} h={96} /></div>;
   const sel = brands.find((b) => b.id === brand);
   const steps = [
@@ -15,11 +16,13 @@ export default function Overview() {
   ] as [boolean, string, string][];
   const left = steps.filter((s) => !s[0]).length;
   const attention = o.failed + o.check;
+  const own = src.filter((s) => s.enabled && (!brand || s.brand_id === brand)); const sites = own.length > 0 && own.every((s) => ['rss', 'website'].includes(s.kind));
   return <div className="page">
     <Head title={sel ? sel.name : 'Overview'} sub={o.review ? `${plural(o.review, 'video')} ${o.review === 1 ? 'is' : 'are'} waiting for your decision.` : 'Nothing is waiting for you right now.'}>
       <Btn kind="primary" icon={CheckCheck} onClick={() => go('approval')}>Review videos</Btn></Head>
     {left > 0 && !st?.onboarding?.hide_list && <Panel title="Finish setting up" right={<Btn kind="ghost" small icon={X} title="Hide this list" onClick={() => call('settings.set', { onboarding: { ...st.onboarding, hide_list: true } })} />}>
       <div className="setup">{steps.map(([ok, t, to]) => <button key={t} disabled={ok} onClick={() => go(to)}>{ok ? <CheckCircle2 color="var(--good)" /> : <Circle />}<span>{t}</span>{!ok && <ArrowRight />}</button>)}</div></Panel>}
+    <VideosWaiting n={n?.youtube} />{sites && <Note title="You only watch websites" action={<Btn small onClick={() => go('sources')}>Add a channel</Btn>}>Websites give text posts. Add YouTube channels, Instagram profiles or a folder with videos to get clips.</Note>}
     <div className="tiles">
       <button className={`tile ${o.review ? 'hot' : ''}`} onClick={() => go('approval')}><span>Needs review</span><strong>{o.review}</strong><small>{o.making ? `${o.making} more in production` : 'None in production'}</small></button>
       <button className="tile" onClick={() => go('calendar')}><span>Scheduled</span><strong>{o.upcoming_total}</strong><small>{o.today ? `${o.today} due today` : 'None due today'}</small></button>

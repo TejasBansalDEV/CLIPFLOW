@@ -4,7 +4,7 @@ The first start guides you through everything below. You can skip any step and r
 
 ## Install
 
-1. Run `Clipflow_1.1.0_x64-setup.exe`. It installs for your Windows account only and needs no administrator rights.
+1. Run `Clipflow_1.2.0_x64-setup.exe`. It installs for your Windows account only and needs no administrator rights.
 2. Windows may say "Windows protected your PC", because the installer has no paid signing certificate. Choose **More info**, then **Run anyway**. Do this only with an installer from your own build page.
 3. To update, run a newer installer over the old one. Your data stays.
 

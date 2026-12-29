@@ -48,7 +48,7 @@ try {
   const row = () => w.sql('SELECT * FROM versions WHERE project_id=? ORDER BY created_at DESC', id)[0];
   const look = (f, t) => { const px = execFileSync('ffmpeg', ['-v', 'error', ...(t == null ? [] : ['-ss', String(t)]), '-i', f, '-frames:v', '1', '-vf', 'scale=270:480', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']); let yellow = 0, dark = 0; for (let i = 0; i < px.length; i += 3) { if (px[i] > 200 && px[i + 1] > 150 && px[i + 2] < 90) yellow++; if (px[i] < 45 && px[i + 1] < 45 && px[i + 2] < 45) dark++; } return { yellow: yellow / 129600, dark: dark / 129600 }; };
   const v = row(), s = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', v.video_path])).streams, a = look(v.video_path, 0.1), z = look(v.video_path, p.plan.end - 1);
-  eq([s[0].width, s[0].height, s.some((x) => x.codec_type === 'audio')], [1080, 1920, true], 'a full-size video with a silent sound track, as the platforms expect');
+  eq([s[0].width, s[0].height, s.some((x) => x.codec_type === 'audio')], [1080, 1920, true], 'a full-size video with a sound track');
   ok(a.yellow > 0.02 && a.dark > 0.45 && z.yellow > a.yellow * 1.2, 'yellow text on a dark gradient, filling up point by point', { a, z });
   ok(look(v.thumb_path).yellow > 0.02, 'the cover shows the text too');
   if (out) { copyFileSync(v.video_path, `${out}/text.mp4`); copyFileSync(v.thumb_path, `${out}/text.jpg`); }
